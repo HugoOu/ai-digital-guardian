@@ -1,5 +1,6 @@
 package neth.iecal.curbox.ui.fragments.main.focus
 
+import android.content.Intent
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -205,6 +206,21 @@ class FocusFragment : Fragment() {
 
         binding.btnWriteFocusNfc.setOnClickListener {
             showWriteFocusNfcDialog()
+        }
+
+        binding.btnXiaomiFocus.setOnClickListener {
+            val xiaomiIntent = Intent("com.xiaomi.misettings.healthy.home").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching {
+                startActivity(xiaomiIntent)
+            }.onFailure {
+                Toast.makeText(
+                    requireContext(),
+                    "未检测到小米数字健康页面，可使用下方 Curbox 专注计时。",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
         }
     }
 

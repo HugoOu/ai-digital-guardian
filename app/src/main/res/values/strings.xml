@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="tab_guard">Guard</string>
+    <string name="tab_rules">Rules</string>
+    <string name="focus_xiaomi_native">Xiaomi Focus Mode</string>
     <string name="focus_mode">Focus Mode</string>
     <string name="add">Add</string>
     <string name="save">Save</string>

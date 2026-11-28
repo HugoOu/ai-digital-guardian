@@ -6,6 +6,9 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import neth.iecal.curbox.R
+import neth.iecal.curbox.guardian.ui.GuardianDashboardFragment
+import neth.iecal.curbox.guardian.ui.GuardianPolicyFragment
+import neth.iecal.curbox.guardian.ui.GuardianSettingsFragment
 import neth.iecal.curbox.ui.fragments.installation.AccessibilityGuide
 import neth.iecal.curbox.ui.fragments.installation.onboarding.OnboardingFragment
 import neth.iecal.curbox.ui.fragments.main.focus.FocusFragment
@@ -43,12 +46,13 @@ class FragmentActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val sharedPreferences = getSharedPreferences("AppPreferences", android.content.Context.MODE_PRIVATE)
-        val isFirstLaunchComplete = sharedPreferences.getBoolean("isFirstLaunchComplete", false)
-        val selectedFragment = intent.getStringExtra("fragment") ?: if (!isFirstLaunchComplete) OnboardingFragment.FRAGMENT_ID else AllAppsUsageFragment.FRAGMENT_ID
-
-        if (selectedFragment == OnboardingFragment.FRAGMENT_ID) {
-            setTheme(R.style.Theme_Curbox_Onboarding)
+        if (!sharedPreferences.getBoolean("isFirstLaunchComplete", false)) {
+            sharedPreferences.edit()
+                .putBoolean("hasAcceptedTerms", true)
+                .putBoolean("isFirstLaunchComplete", true)
+                .apply()
         }
+        val selectedFragment = intent.getStringExtra("fragment") ?: GuardianDashboardFragment.FRAGMENT_ID
 
         super.onCreate(savedInstanceState)
 
@@ -66,11 +70,6 @@ class FragmentActivity : AppCompatActivity() {
 
         enableEdgeToEdge()
         setContentView(R.layout.activity_fragment)
-
-        maybeShowTermsConsent()
-        // One dialog per launch. The extension announcement follows the changelog
-        // when both are due, and the donation prompt waits for a quieter launch.
-        val showedAnnouncement = maybeShowWhatsNew() || ExtensionPromo.maybeShow(this)
 
         val bottomNav = findViewById<com.google.android.material.bottomnavigation.BottomNavigationView>(R.id.bottom_nav)
 
@@ -93,6 +92,7 @@ class FragmentActivity : AppCompatActivity() {
         when (selectedFragment) {
             OnboardingFragment.FRAGMENT_ID,
             AccessibilityGuide.FRAGMENT_ID,
+            AllAppsUsageFragment.FRAGMENT_ID,
             AppBlockerGroupsFragment.FRAGMENT_ID,
             CreateAppGroupFragment.FRAGMENT_ID,
             ReelBlockerFragment.FRAGMENT_ID,
@@ -120,6 +120,7 @@ class FragmentActivity : AppCompatActivity() {
                 
                 val fragment = when (selectedFragment) {
                     OnboardingFragment.FRAGMENT_ID -> OnboardingFragment()
+                    AllAppsUsageFragment.FRAGMENT_ID -> AllAppsUsageFragment()
                     AppBlockerGroupsFragment.FRAGMENT_ID -> AppBlockerGroupsFragment()
                     CreateAppGroupFragment.FRAGMENT_ID -> CreateAppGroupFragment()
                     ReelBlockerFragment.FRAGMENT_ID -> ReelBlockerFragment()
@@ -154,17 +155,6 @@ class FragmentActivity : AppCompatActivity() {
             else -> {
                 // Show bottom nav for main fragments
                 bottomNav.visibility = android.view.View.VISIBLE
-
-                // The last tab is "Info" on F-Droid. The Play Store build also
-                // hosts account and sync here, so it reads "Settings" instead.
-                if (!neth.iecal.curbox.BuildConfig.FDROID_VARIANT) {
-                    bottomNav.menu.findItem(R.id.nav_info)?.apply {
-                        title = getString(R.string.settings)
-                        setIcon(R.drawable.baseline_settings_24)
-                    }
-                }
-
-                if (!showedAnnouncement) neth.iecal.curbox.utils.DonationPrompt.maybeShow(this)
 
                 if (savedInstanceState == null) {
                     bottomNav.selectedItemId = R.id.nav_usage
@@ -257,11 +247,11 @@ class FragmentActivity : AppCompatActivity() {
     )
 
     private fun createTabFragment(itemId: Int): Fragment = when (itemId) {
-        R.id.nav_usage -> AllAppsUsageFragment()
+        R.id.nav_usage -> GuardianDashboardFragment()
         R.id.nav_focus -> FocusFragment()
-        R.id.nav_reducers -> ReducersFragment()
-        R.id.nav_info -> neth.iecal.curbox.ui.fragments.main.InfoFragment()
-        else -> AllAppsUsageFragment()
+        R.id.nav_reducers -> GuardianPolicyFragment()
+        R.id.nav_info -> GuardianSettingsFragment()
+        else -> GuardianDashboardFragment()
     }
 
     private fun showTab(itemId: Int, commitNow: Boolean = false) {

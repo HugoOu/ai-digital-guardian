@@ -47,6 +47,16 @@
             app:layout_constraintTop_toTopOf="@+id/tvMinutes" />
 
         <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnXiaomiFocus"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/focus_xiaomi_native"
+            app:icon="@drawable/ic_focus"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintTop_toTopOf="parent" />
+
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/btn_help"
             style="@style/Widget.Material3.Button.IconButton"
             android:layout_width="48dp"

@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="tab_guard">守卫</string>
+    <string name="tab_rules">规则</string>
+    <string name="focus_xiaomi_native">小米专注模式</string>
     <string name="focus_mode">专注模式</string>
     <string name="add">添加</string>
     <string name="save">保存</string>

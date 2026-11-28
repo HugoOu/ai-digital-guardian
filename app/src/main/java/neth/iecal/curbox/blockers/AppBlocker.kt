@@ -23,8 +23,13 @@ import neth.iecal.curbox.data.models.AppBlockerWarningScreenConfig
 import neth.iecal.curbox.data.models.AppGroupConfig
 import neth.iecal.curbox.data.models.AppUsageConfig
 import neth.iecal.curbox.data.models.upgradeLegacyAppGroupConfigs
+import neth.iecal.curbox.guardian.enforcement.ActiveGrant
+import neth.iecal.curbox.guardian.enforcement.GuardianEnforcementBridge
+import neth.iecal.curbox.guardian.enforcement.InterceptDecision
+import neth.iecal.curbox.guardian.ui.GuardianGateActivity
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.ui.activity.WarningActivity
+import android.os.SystemClock
 import neth.iecal.curbox.utils.AppSuspendHelper
 import neth.iecal.curbox.utils.ShizukuRunner
 import neth.iecal.curbox.utils.TimerNotification
@@ -55,7 +60,7 @@ class AppBlocker : BaseBlocker() {
         const val INTENT_ACTION_WARNING_SCREEN_VISIBILITY =
             "neth.iecal.curbox.appblocker.warning_screen_visibility"
         const val EXTRA_WARNING_SCREEN_VISIBLE = "warning_screen_visible"
-        private const val TARGET_EVENTS_MASK = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+        private const val TARGET_EVENTS_MASK = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
     }
 
     private lateinit var prefs: SharedPreferences
@@ -81,7 +86,8 @@ class AppBlocker : BaseBlocker() {
     private var lastPackage = ""
     private lateinit var service: BaseBlockingService
     private var settingsJob: kotlinx.coroutines.Job? = null
-    private var isWarningScreenVisible = false
+    private var lastGuardianGatePackage = ""
+    private var lastGuardianGateUptimeMs = 0L
 
 
     // responsible to trigger a recheck for what app user is currently using even when no event is received. Used in putting the usage recheck logic into
@@ -98,15 +104,17 @@ class AppBlocker : BaseBlocker() {
         if (event == null || (event.eventType and TARGET_EVENTS_MASK) == 0) return
 
         val packageName = event.packageName?.toString() ?: return
-
-        if (packageName == service.packageName &&
-            (isWarningScreenVisible || event.className?.toString() == WarningActivity::class.java.name)
-        ) {
-            isWarningScreenVisible = true
+        val activeRootPkg = runCatching { service.rootInActiveWindow?.packageName?.toString() }.getOrNull()
+        // Reject delayed/stale events from background or closing windows when active root disagrees.
+        if (activeRootPkg != null && activeRootPkg != packageName) {
             return
         }
 
-        if (lastPackage == packageName || ignoredApps.contains(packageName)) {
+        if (packageName == service.packageName || ignoredApps.contains(packageName)) {
+            return
+        }
+
+        if (lastPackage == packageName) {
             return
         }
         if (!service.isActivePackage(packageName)) return
@@ -114,6 +122,25 @@ class AppBlocker : BaseBlocker() {
         clearFinishedOnEachOpenSessions(packageName)
 
         val now = System.currentTimeMillis()
+        when (val decision = GuardianEnforcementBridge.shouldIntercept(service, packageName, now)) {
+            is InterceptDecision.Block -> {
+                blockWithGuardianGate(
+                    packageName = packageName,
+                    appName = decision.rule.appName,
+                    insideSleep = decision.insideSleep,
+                    expired = false
+                )
+                return
+            }
+
+            is InterceptDecision.AllowWithGrant -> {
+                scheduleGuardianGrantTimers(decision.grant, now)
+                lastPackage = packageName
+                return
+            }
+
+            InterceptDecision.Allow -> Unit
+        }
 
         blockedAppsList[packageName]?.let { entries ->
             for (entry in entries) {
@@ -215,6 +242,7 @@ class AppBlocker : BaseBlocker() {
             addAction(INTENT_ACTION_REFRESH_APP_BLOCKER)
             addAction(INTENT_ACTION_REFRESH_APP_BLOCKER_COOLDOWN)
             addAction(INTENT_ACTION_WARNING_SCREEN_VISIBILITY)
+            addAction(GuardianEnforcementBridge.ACTION_GUARDIAN_REFRESH)
         }
         ContextCompat.registerReceiver(
             service,
@@ -421,8 +449,152 @@ class AppBlocker : BaseBlocker() {
         handler.postDelayed(runnable, delayMillis)
     }
 
+    private fun blockWithGuardianGate(
+        packageName: String,
+        appName: String,
+        insideSleep: Boolean,
+        expired: Boolean
+    ) {
+        val nowUptime = SystemClock.uptimeMillis()
+        if (lastGuardianGatePackage == packageName && nowUptime - lastGuardianGateUptimeMs < 600L) {
+            return
+        }
+        lastGuardianGatePackage = packageName
+        lastGuardianGateUptimeMs = nowUptime
+
+        Log.d("AppBlocker", "Guardian blocking $packageName (sleep=$insideSleep, expired=$expired)")
+        notificationManager.stopTimer()
+        lastPackage = ""
+
+        try {
+            if (packageName != service.packageName && AppSuspendHelper.isShizukuAvailable()) {
+                ShizukuRunner.executeCommand(
+                    "am force-stop $packageName",
+                    object : ShizukuRunner.CommandResultListener {}
+                )
+            }
+        } catch (e: Exception) {
+            Log.e("AppBlocker", "Shizuku force-stop failed", e)
+        }
+
+        val gateIntent = Intent(service, GuardianGateActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(GuardianGateActivity.EXTRA_PACKAGE_NAME, packageName)
+            putExtra(GuardianGateActivity.EXTRA_APP_NAME, appName)
+            putExtra(GuardianGateActivity.EXTRA_INSIDE_SLEEP, insideSleep)
+            putExtra(GuardianGateActivity.EXTRA_EXPIRED, expired)
+        }
+        service.startActivity(gateIntent)
+
+        // Guard against cold-start Splash -> MainActivity transitions that bypass the first launch.
+        val verifyKey = "guardian_verify:$packageName"
+        activeRunnables.remove(verifyKey)?.let { handler.removeCallbacks(it) }
+        val verifyRunnable = Runnable {
+            activeRunnables.remove(verifyKey)
+            val currentPkg = runCatching { service.rootInActiveWindow?.packageName?.toString() }.getOrNull()
+            if (currentPkg == packageName &&
+                GuardianEnforcementBridge.shouldIntercept(service, packageName) is InterceptDecision.Block
+            ) {
+                lastGuardianGatePackage = ""
+                blockWithGuardianGate(packageName, appName, insideSleep, expired)
+            }
+        }
+        activeRunnables[verifyKey] = verifyRunnable
+        handler.postDelayed(verifyRunnable, 750L)
+    }
+
+    private fun scheduleGuardianGrantTimers(grant: ActiveGrant, nowMs: Long) {
+        val remainingMs = grant.expiresAtMs - nowMs
+        if (remainingMs <= 0L) return
+
+        notificationManager.startTimer(
+            totalMillis = remainingMs,
+            timerId = "guardian:${grant.packageName}:${grant.grantedAtMs}",
+            title = "${grant.appName} 临时授权中（${grant.taskSummary}）"
+        )
+
+        val warnKey = "guardian_warn:${grant.packageName}"
+        activeRunnables.remove(warnKey)?.let { handler.removeCallbacks(it) }
+        val warnDelay = grant.expiresAtMs - 60_000L - nowMs
+        if (warnDelay > 0L) {
+            val warnRunnable = Runnable {
+                activeRunnables.remove(warnKey)
+                val stillActive = GuardianEnforcementBridge.getActiveGrant(service, grant.packageName)
+                if (stillActive != null && stillActive.grantedAtMs == grant.grantedAtMs) {
+                    GuardianEnforcementBridge.postAlertNotification(
+                        service,
+                        2100 + grant.packageName.hashCode().and(0xFFF),
+                        "${grant.appName} 授权即将到期",
+                        "将在 1 分钟后自动恢复锁定，请收尾当前任务。"
+                    )
+                }
+            }
+            activeRunnables[warnKey] = warnRunnable
+            handler.postDelayed(warnRunnable, warnDelay)
+        }
+
+        val expireKey = "guardian_expire:${grant.packageName}"
+        activeRunnables.remove(expireKey)?.let { handler.removeCallbacks(it) }
+        val expireRunnable = Runnable {
+            activeRunnables.remove(expireKey)
+            val removed = GuardianEnforcementBridge.removeExpiredGrant(service, grant.packageName)
+            notificationManager.stopTimer()
+            val label = removed?.appName ?: grant.appName
+            GuardianEnforcementBridge.postAlertNotification(
+                service,
+                2200 + grant.packageName.hashCode().and(0xFFF),
+                "$label 临时授权已结束",
+                "本次 ${grant.grantedMinutes} 分钟授权已到期，已恢复守护锁定。"
+            )
+            val currentPkg = runCatching { service.rootInActiveWindow?.packageName?.toString() }.getOrNull()
+            if (currentPkg == grant.packageName) {
+                blockWithGuardianGate(
+                    packageName = grant.packageName,
+                    appName = label,
+                    insideSleep = false,
+                    expired = true
+                )
+            }
+        }
+        activeRunnables[expireKey] = expireRunnable
+        handler.postDelayed(expireRunnable, remainingMs)
+    }
+
+    private fun handleGuardianRefresh() {
+        val now = System.currentTimeMillis()
+        val activeMap = GuardianEnforcementBridge.getAllActiveGrants(service, now).associateBy { it.packageName }
+        // Cancel runnables for grants that were manually revoked.
+        val keys = activeRunnables.keys.toList()
+        for (key in keys) {
+            if (key.startsWith("guardian_warn:") || key.startsWith("guardian_expire:")) {
+                val pkg = key.substringAfter(":")
+                if (!activeMap.containsKey(pkg)) {
+                    activeRunnables.remove(key)?.let { handler.removeCallbacks(it) }
+                }
+            }
+        }
+        activeMap.values.forEach { grant ->
+            scheduleGuardianGrantTimers(grant, now)
+        }
+        if (activeMap.isEmpty()) {
+            notificationManager.stopTimer()
+        }
+        handler.post {
+            val currentPkg = runCatching { service.rootInActiveWindow?.packageName?.toString() }.getOrNull()
+            if (currentPkg != null && currentPkg != service.packageName) {
+                lastPackage = ""
+                val dummyEvent = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
+                dummyEvent.packageName = currentPkg
+                doAppBlockerCheck(dummyEvent)
+                dummyEvent.recycle()
+            }
+        }
+    }
+
     private fun showWarningScreen(packageName: String, groupId: String, warningConfig: AppBlockerWarningScreenConfig) {
-        if (service.isDelayOver(1000)) {
+        if (service.isDelayOver(600)) {
 
             // Remember the warning that was shown so the cooldown intent can read its default duration
             appBlockerWarningScrnConfgs[groupId] = warningConfig
@@ -443,21 +615,18 @@ class AppBlocker : BaseBlocker() {
             }
 
             if (warningConfig.isWarningDialogHidden) return
-            isWarningScreenVisible = true
 
-            handler.postDelayed({
-                val dialogIntent = Intent(service, WarningActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
-                    putExtra("mode", Constants.WARNING_SCREEN_MODE_APP_BLOCKER)
-                    putExtra("result_id", groupId)
-                    putExtra("launch_package", packageName)
-                    putExtra(
-                        "warning_config",
-                        Gson().toJson(warningConfig)
-                    )
-                }
-                service.startActivity(dialogIntent)
-            }, 100)
+            val dialogIntent = Intent(service, WarningActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra("mode", Constants.WARNING_SCREEN_MODE_APP_BLOCKER)
+                putExtra("result_id", groupId)
+                putExtra("launch_package", packageName)
+                putExtra(
+                    "warning_config",
+                    Gson().toJson(warningConfig)
+                )
+            }
+            service.startActivity(dialogIntent)
         }
     }
 
@@ -467,12 +636,8 @@ class AppBlocker : BaseBlocker() {
             when (intent.action) {
                 INTENT_ACTION_REFRESH_APP_BLOCKER -> setupAppBlocker(service)
                 INTENT_ACTION_REFRESH_APP_BLOCKER_COOLDOWN -> handlePutCooldownIntentBroadcast(intent)
-                INTENT_ACTION_WARNING_SCREEN_VISIBILITY -> {
-                    isWarningScreenVisible = intent.getBooleanExtra(
-                        EXTRA_WARNING_SCREEN_VISIBLE,
-                        false
-                    )
-                }
+                GuardianEnforcementBridge.ACTION_GUARDIAN_REFRESH -> handleGuardianRefresh()
+                INTENT_ACTION_WARNING_SCREEN_VISIBILITY -> Unit
             }
         }
     }

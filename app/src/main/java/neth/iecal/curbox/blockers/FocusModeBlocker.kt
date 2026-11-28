@@ -1,9 +1,12 @@
 package neth.iecal.curbox.blockers
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
@@ -109,12 +112,37 @@ class FocusModeBlocker : BaseBlocker() {
             if (settings.activeManualFocusGroupId != Pair(groupId, expectedEndTimeInMillis)) {
                 return@launchSafely
             }
+            val groupName = settings.manualFocusGroups.find { it.groupId == groupId }?.groupName ?: "专注模式"
             completeRunningSessions(groupId)
             service.dataStoreManager.setManualFocusStateToInactive()
             soundPlayer.play(FocusModeSoundPlayer.Effect.FOCUS_COMPLETE)
+            postFocusAlertNotification("专注时段已结束", "「$groupName」专注已顺利完成，已恢复应用访问。")
         }
         notificationManager.stopTimer()
         updateSuspendedPackages(service)
+    }
+
+    private fun postFocusAlertNotification(title: String, body: String) {
+        val nm = service.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channelId = "guardian_focus_alerts"
+        val channel = NotificationChannel(
+            channelId,
+            "专注结束提醒",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "Curbox / Guardian 专注计时与番茄钟结束提醒"
+            enableVibration(true)
+        }
+        nm.createNotificationChannel(channel)
+        val notification = NotificationCompat.Builder(service, channelId)
+            .setSmallIcon(R.drawable.icon)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .build()
+        runCatching { nm.notify(TIMER_NOTIFICATION_ID + 100, notification) }
     }
 
     private fun requestPhaseTransition(expectedEndTimeInMillis: Long) {
@@ -141,6 +169,11 @@ class FocusModeBlocker : BaseBlocker() {
                             FocusModeSoundPlayer.Effect.POMODORO_COMPLETE
                         }
                     )
+                    if (updated.activePomodoroState.isActive) {
+                        postFocusAlertNotification("专注结束，进入休息", "这一轮番茄钟完成，休息一下再继续。")
+                    } else {
+                        postFocusAlertNotification("番茄钟已全部完成", "所有专注循环已结束，做得好！")
+                    }
                     completeRunningSessions(groupId)
                 } else {
                     soundPlayer.play(FocusModeSoundPlayer.Effect.FOCUS_RESUMED)
