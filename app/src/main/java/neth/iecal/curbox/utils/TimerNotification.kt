@@ -2,6 +2,7 @@ package neth.iecal.curbox.utils
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
@@ -56,6 +57,8 @@ class TimerNotification(
         isCountdown: Boolean = true,
         title: String = "Timer",
         timerId: String = "focusMode",
+        actionLabel: String? = null,
+        actionPendingIntent: PendingIntent? = null,
         onTickCallback: ((Long) -> Unit)? = null,
         onFinishCallback: (() -> Unit)? = null,
     ) {
@@ -71,8 +74,12 @@ class TimerNotification(
         currentTimerId = timerId
         _timerState.value = TimerState.RUNNING
 
-        // Setup the cached notification UI title
+        // Setup the cached notification UI title and optional quick action button
         notificationBuilder.setContentTitle(title)
+        notificationBuilder.clearActions()
+        if (!actionLabel.isNullOrBlank() && actionPendingIntent != null) {
+            notificationBuilder.addAction(0, actionLabel, actionPendingIntent)
+        }
 
         timerJob = scope.launch {
             try {
@@ -103,6 +110,7 @@ class TimerNotification(
         timerJob?.cancel()
         timerJob = null
         currentTimerId = ""
+        notificationBuilder.clearActions()
         dismissNotification()
         _timerState.value = TimerState.IDLE
         _elapsedMillis.value = 0L

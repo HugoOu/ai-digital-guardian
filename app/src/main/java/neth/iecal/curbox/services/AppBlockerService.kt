@@ -89,8 +89,8 @@ class AppBlockerService : BaseBlockingService() {
 
     fun syncDndState() {
         val autoDndActive = autoDnd.isDndRequested()
-        val manualFocusDndActive = focusModeBlocker.isDndRequested()
-        neth.iecal.curbox.utils.DndHelper.applyDndState(this, autoDndActive || manualFocusDndActive)
+        val guardianFocusDndActive = neth.iecal.curbox.guardian.focus.GuardianFocusManager.getActiveSession(this)?.enableDnd == true
+        neth.iecal.curbox.utils.DndHelper.applyDndState(this, autoDndActive || guardianFocusDndActive)
     }
 
     override fun onCreate() {
@@ -113,7 +113,6 @@ class AppBlockerService : BaseBlockingService() {
             }
             appBlocker.doAppBlockerCheck(event)
             grayScaleFilter.doGrayscaleCheck(event)
-            focusModeBlocker.doFocusModeCheck(event)
             sipStretch.onEvent(event)
         } catch (t: Throwable) {
             Log.e("error", t.message ?: "Unknown error")
@@ -121,24 +120,24 @@ class AppBlockerService : BaseBlockingService() {
         }
 
         try {
-            appUsageTracker.onEvent(event)
-            if (reelsCountTracker.onPagerEvent(event)) {
-                scheduleReelSettleRecheck(event)
-            }
             mindfulMessage.onEvent(event)
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
 
             crashLogger.logNonFatalError(Exception(t))
-            Log.e("Usage Tracking", "Usage tracking or mindful message error", t)
+            Log.e("Usage Tracking", "Mindful message error", t)
         }
 
-        val eventCopy = AccessibilityEvent.obtain(event)
-        val result = eventChannel.trySend(eventCopy)
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+        ) {
+            val eventCopy = AccessibilityEvent.obtain(event)
+            val result = eventChannel.trySend(eventCopy)
 
-        // If the channel is closed or rejected it, recycle immediately
-        if (result.isFailure) {
-            eventCopy.recycle()
+            // If the channel is closed or rejected it, recycle immediately
+            if (result.isFailure) {
+                eventCopy.recycle()
+            }
         }
     }
 
@@ -162,11 +161,8 @@ class AppBlockerService : BaseBlockingService() {
         serviceScope.launch {
             for (event in eventChannel) {
                 try {
-                    websiteUsageTracker.onEvent(event)
                     val reelDetection = reelScriptRunner.detect(event)
                     val reelComparator = reelDetection?.comparator
-                    reelUsageTracker.onEvent(event, reelComparator)
-                    reelsCountTracker.onEvent(event, reelComparator, reelDetection?.position)
                     reelBlocker.doViewBlockerCheck(
                         event,
                         reelComparator,
@@ -205,7 +201,6 @@ class AppBlockerService : BaseBlockingService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         appBlocker.setupAppBlocker(this)
-        focusModeBlocker.setupFocusMode(this)
         autoDnd.setup(this)
         reelBlocker.setupBlocker(this)
         reelScriptRunner.setup(this)
@@ -219,17 +214,9 @@ class AppBlockerService : BaseBlockingService() {
             antiUninstallBlocker.setupBlocker(this)
         }
 
-        reelUsageTracker.setup(this)
-        reelsCountTracker.setup(this, reelsOverlayManager, reelUsageTracker::onReelCounted)
         mindfulMessage.setup(this)
         sipStretch.setup(this)
-        websiteUsageTracker.setup(this) { observation ->
-            websiteObservationChannel.trySend(observation)
-        }
-        appUsageTracker.setup(this)
-        neth.iecal.curbox.utils.UsageStatsCleaner.watch(this)
 
-        focusModeBlocker.setupReceivers()
         appBlocker.setupReceivers()
         reelBlocker.setupReceivers()
         keywordBlocker.setupReceivers()
@@ -238,7 +225,6 @@ class AppBlockerService : BaseBlockingService() {
             uiHider.setupReceivers()
             nodePicker.setupReceivers()
         }
-        reelsCountTracker.setupReceivers()
         newAppAutoAdder.start()
 
         if (!Settings.canDrawOverlays(this)) {
@@ -271,8 +257,6 @@ class AppBlockerService : BaseBlockingService() {
         cleanupFeature("event channel") { eventChannel.cancel() }
         cleanupFeature("website observation channel") { websiteObservationChannel.cancel() }
 
-        cleanupFeature("focus receivers") { focusModeBlocker.removeReceivers() }
-        cleanupFeature("focus mode") { focusModeBlocker.onDestroy() }
         cleanupFeature("auto DND") { autoDnd.stop() }
         cleanupFeature("reel blocker") { reelBlocker.removeReceivers() }
         cleanupFeature("app blocker") { appBlocker.onDestroy() }
@@ -287,10 +271,6 @@ class AppBlockerService : BaseBlockingService() {
         }
         cleanupFeature("mindful messages") { mindfulMessage.onDestroy() }
         cleanupFeature("sip and stretch") { sipStretch.onDestroy() }
-        cleanupFeature("reel counter") { reelsCountTracker.onDestroy() }
-        cleanupFeature("reel usage") { reelUsageTracker.onDestroy() }
-        cleanupFeature("website usage") { websiteUsageTracker.onDestroy() }
-        cleanupFeature("app usage") { appUsageTracker.onDestroy() }
     }
 
     private inline fun cleanupFeature(name: String, cleanup: () -> Unit) {

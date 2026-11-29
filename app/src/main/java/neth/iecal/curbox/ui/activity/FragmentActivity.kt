@@ -7,6 +7,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import neth.iecal.curbox.R
 import neth.iecal.curbox.guardian.ui.GuardianDashboardFragment
+import neth.iecal.curbox.guardian.ui.GuardianFocusFragment
 import neth.iecal.curbox.guardian.ui.GuardianPolicyFragment
 import neth.iecal.curbox.guardian.ui.GuardianSettingsFragment
 import neth.iecal.curbox.ui.fragments.installation.AccessibilityGuide
@@ -248,7 +249,7 @@ class FragmentActivity : AppCompatActivity() {
 
     private fun createTabFragment(itemId: Int): Fragment = when (itemId) {
         R.id.nav_usage -> GuardianDashboardFragment()
-        R.id.nav_focus -> FocusFragment()
+        R.id.nav_focus -> GuardianFocusFragment()
         R.id.nav_reducers -> GuardianPolicyFragment()
         R.id.nav_info -> GuardianSettingsFragment()
         else -> GuardianDashboardFragment()

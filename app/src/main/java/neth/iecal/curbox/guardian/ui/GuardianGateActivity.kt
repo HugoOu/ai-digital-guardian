@@ -73,12 +73,14 @@ class GuardianGateActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        isResumed = true
         activePackage = targetPackage
         refreshRuleAndQuota()
     }
 
     override fun onPause() {
         super.onPause()
+        isResumed = false
         if (activePackage == targetPackage) {
             activePackage = null
         }
@@ -381,6 +383,8 @@ class GuardianGateActivity : AppCompatActivity() {
     }
 
     private fun goHomeOrFinish() {
+        isResumed = false
+        if (activePackage == targetPackage) activePackage = null
         if (!isPreLaunch) {
             val home = Intent(Intent.ACTION_MAIN).apply {
                 addCategory(Intent.CATEGORY_HOME)
@@ -407,6 +411,10 @@ class GuardianGateActivity : AppCompatActivity() {
 
         @Volatile
         var activePackage: String? = null
+            private set
+
+        @Volatile
+        var isResumed: Boolean = false
             private set
     }
 }
