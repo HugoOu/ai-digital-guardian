@@ -88,42 +88,11 @@ class InMemoryGrantHistoryStore(
     }
 }
 
-class GuardianEventStore(private val context: Context) :
-    SQLiteOpenHelper(context, "guardian_audit.db", null, 2), GrantHistoryLookup {
+class GuardianEventStore(context: Context) : GrantHistoryLookup {
 
-    override fun onConfigure(db: SQLiteDatabase) {
-        super.onConfigure(db)
-        db.enableWriteAheadLogging()
-    }
-
-    override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL(
-            """
-            CREATE TABLE events (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                event_type TEXT NOT NULL,
-                timestamp_ms INTEGER NOT NULL,
-                package_name TEXT NOT NULL,
-                condition_id TEXT NOT NULL,
-                user_reason TEXT NOT NULL,
-                intent TEXT NOT NULL,
-                task_summary TEXT NOT NULL,
-                parser_mode TEXT NOT NULL,
-                policy_rule_hit TEXT NOT NULL,
-                approved INTEGER NOT NULL,
-                granted_minutes INTEGER NOT NULL
-            )
-            """.trimIndent()
-        )
-        db.execSQL("CREATE INDEX idx_events_pkg_ts ON events(package_name, timestamp_ms)")
-    }
-
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        if (oldVersion < 2) {
-            db.execSQL("ALTER TABLE events ADD COLUMN package_name TEXT NOT NULL DEFAULT ''")
-            db.execSQL("CREATE INDEX IF NOT EXISTS idx_events_pkg_ts ON events(package_name, timestamp_ms)")
-        }
-    }
+    private val appContext: Context = context.applicationContext
+    private val dbHelper: AuditDbHelper
+        get() = getHelper(appContext)
 
     fun insert(event: GuardianEvent): Long {
         val values = ContentValues().apply {
@@ -139,7 +108,7 @@ class GuardianEventStore(private val context: Context) :
             put("approved", if (event.approved) 1 else 0)
             put("granted_minutes", event.grantedMinutes)
         }
-        return writableDatabase.insert("events", null, values)
+        return dbHelper.writableDatabase.insert("events", null, values)
     }
 
     override fun getGrantHistory(packageName: String, nowMs: Long): GrantHistorySummary {
@@ -147,7 +116,7 @@ class GuardianEventStore(private val context: Context) :
 
         var todayTotal = 0
         var todayEntertainment = 0
-        readableDatabase.rawQuery(
+        dbHelper.readableDatabase.rawQuery(
             """
             SELECT
                 COUNT(*),
@@ -169,7 +138,7 @@ class GuardianEventStore(private val context: Context) :
 
         // Unbounded across midnight so cooldowns granted before 00:00 stay active after 00:00.
         var lastGrantTs: Long? = null
-        readableDatabase.rawQuery(
+        dbHelper.readableDatabase.rawQuery(
             """
             SELECT MAX(timestamp_ms)
             FROM events
@@ -196,7 +165,7 @@ class GuardianEventStore(private val context: Context) :
         val startOfDay = computeStartOfDayMs(nowMs, TimeZone.getDefault())
         var granted = 0
         var denied = 0
-        readableDatabase.rawQuery(
+        dbHelper.readableDatabase.rawQuery(
             """
             SELECT
                 COALESCE(SUM(CASE WHEN event_type = 'guardian.access.granted' AND approved = 1 THEN 1 ELSE 0 END), 0),
@@ -216,7 +185,7 @@ class GuardianEventStore(private val context: Context) :
 
     fun listRecent(limit: Int = 50): List<GuardianEvent> {
         val result = mutableListOf<GuardianEvent>()
-        readableDatabase.rawQuery(
+        dbHelper.readableDatabase.rawQuery(
             """
             SELECT id, event_type, timestamp_ms, package_name, condition_id, user_reason,
                    intent, task_summary, parser_mode, policy_rule_hit, approved, granted_minutes
@@ -249,7 +218,7 @@ class GuardianEventStore(private val context: Context) :
     }
 
     fun exportJsonl(): File {
-        val outDir = context.getExternalFilesDir("exports") ?: context.filesDir
+        val outDir = appContext.getExternalFilesDir("exports") ?: appContext.filesDir
         outDir.mkdirs()
         val file = File(outDir, "guardian_events.jsonl")
         val all = listRecent(2000).reversed()
@@ -257,7 +226,54 @@ class GuardianEventStore(private val context: Context) :
         return file
     }
 
+    private class AuditDbHelper(appCtx: Context) :
+        SQLiteOpenHelper(appCtx, "guardian_audit.db", null, 2) {
+
+        override fun onConfigure(db: SQLiteDatabase) {
+            super.onConfigure(db)
+            db.enableWriteAheadLogging()
+        }
+
+        override fun onCreate(db: SQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    event_type TEXT NOT NULL,
+                    timestamp_ms INTEGER NOT NULL,
+                    package_name TEXT NOT NULL,
+                    condition_id TEXT NOT NULL,
+                    user_reason TEXT NOT NULL,
+                    intent TEXT NOT NULL,
+                    task_summary TEXT NOT NULL,
+                    parser_mode TEXT NOT NULL,
+                    policy_rule_hit TEXT NOT NULL,
+                    approved INTEGER NOT NULL,
+                    granted_minutes INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX idx_events_pkg_ts ON events(package_name, timestamp_ms)")
+        }
+
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            if (oldVersion < 2) {
+                db.execSQL("ALTER TABLE events ADD COLUMN package_name TEXT NOT NULL DEFAULT ''")
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_events_pkg_ts ON events(package_name, timestamp_ms)")
+            }
+        }
+    }
+
     companion object {
+        @Volatile
+        private var sharedHelper: AuditDbHelper? = null
+
+        private fun getHelper(context: Context): AuditDbHelper {
+            return sharedHelper ?: synchronized(this) {
+                sharedHelper ?: AuditDbHelper(context.applicationContext).also { sharedHelper = it }
+            }
+        }
+
         fun computeStartOfDayMs(nowMs: Long, timeZone: TimeZone = TimeZone.getDefault()): Long {
             return Calendar.getInstance(timeZone).apply {
                 timeInMillis = nowMs

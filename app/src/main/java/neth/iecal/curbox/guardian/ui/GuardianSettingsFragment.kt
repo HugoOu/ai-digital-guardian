@@ -14,6 +14,7 @@ import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import kotlinx.coroutines.launch
+import neth.iecal.curbox.BuildConfig
 import neth.iecal.curbox.guardian.audit.GuardianEventStore
 import neth.iecal.curbox.guardian.llm.IntentParser
 import neth.iecal.curbox.guardian.llm.LlmConfig
@@ -156,7 +157,7 @@ class GuardianSettingsFragment : Fragment() {
         col.addView(logCard)
 
         val (aboutCard, aboutBox) = createCard(ctx)
-        aboutBox.addView(titleText(ctx, "ℹ️ 关于 AI Digital Guardian v0.2.0", 16f))
+        aboutBox.addView(titleText(ctx, "ℹ️ 关于 AI Digital Guardian v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", 16f))
         aboutBox.addView(bodyText(ctx, "基于开源项目 Curbox (nethical6/curbox, GPL-3.0) 深度融合改造。\n单进程实时守卫、可验证健康自检、防午夜跨日冷却漏洞、严格政策比较器与结构化意图拦截。", 13f).apply {
             setPadding(0, dp(ctx, 4), 0, 0)
         })

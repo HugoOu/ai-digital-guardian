@@ -1,12 +1,12 @@
 package neth.iecal.curbox.guardian.ui
 
-import android.app.usage.UsageEvents
-import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -33,7 +33,6 @@ class GuardianDashboardFragment : Fragment() {
     private lateinit var activeGrantsContainer: LinearLayout
     private lateinit var preLaunchContainer: LinearLayout
     private lateinit var healthItemsContainer: LinearLayout
-    private lateinit var nativeUsageSummaryText: TextView
 
     private val tickerHandler = Handler(Looper.getMainLooper())
     private val tickerRunnable = object : Runnable {
@@ -98,14 +97,32 @@ class GuardianDashboardFragment : Fragment() {
                 ).apply { topMargin = dp(ctx, 6) }
             }
         )
+        healthBox.addView(bodyText(ctx, "小米 HyperOS 需在「应用详情 → 电量消耗」设为「无限制」，避免系统在打开目标 App 时冻结守卫进程。", 12.5f).apply {
+            setPadding(0, dp(ctx, 10), 0, dp(ctx, 6))
+        })
+        healthBox.addView(
+            tonalButton(ctx, "小米防冻结：设为「电量无限制」") {
+                val intent = Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:${ctx.packageName}")
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                runCatching { startActivity(intent) }.onFailure {
+                    Toast.makeText(ctx, "无法打开应用详情页", Toast.LENGTH_SHORT).show()
+                }
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            }
+        )
         col.addView(healthCard)
 
         val (usageCard, usageBox) = createCard(ctx)
-        usageBox.addView(titleText(ctx, "📊 小米屏幕使用时长统计（系统同源）", 16f))
-        nativeUsageSummaryText = bodyText(ctx, "正在读取系统使用记录…", 13f).apply {
+        usageBox.addView(titleText(ctx, "📊 小米屏幕使用时长统计", 16f))
+        usageBox.addView(bodyText(ctx, "为避免与系统统计口径不一致，应用内不再重复计算使用时长，请直接查看小米系统原生「屏幕使用时长」或「健康使用手机」。", 13f).apply {
             setPadding(0, dp(ctx, 4), 0, dp(ctx, 10))
-        }
-        usageBox.addView(nativeUsageSummaryText)
+        })
         usageBox.addView(tonalButton(ctx, "打开小米屏幕使用时长统计") {
             val primary = Intent("miui.action.usagestas.MAIN").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             runCatching { startActivity(primary) }.onFailure {
@@ -168,78 +185,6 @@ class GuardianDashboardFragment : Fragment() {
         renderActiveGrants()
         renderPreLaunchButtons(constitution)
         renderHealthItems(snapshot)
-        renderNativeUsageSummary(ctx, constitution, now)
-    }
-
-    private fun renderNativeUsageSummary(
-        ctx: Context,
-        constitution: DigitalConstitution,
-        nowMs: Long
-    ) {
-        if (!GuardianHealthChecker.hasUsageStatsPermission(ctx)) {
-            nativeUsageSummaryText.text = "尚未授予「系统使用情况访问」权限，点击下方按钮仍可直达小米原生「屏幕使用时长统计」。"
-            return
-        }
-        val mainPkgs = listOf(
-            DigitalConstitution.PKG_BILIBILI,
-            DigitalConstitution.PKG_XIAOHONGSHU,
-            DigitalConstitution.PKG_DOUYIN,
-            DigitalConstitution.PKG_ZHIHU
-        )
-        val totals = querySystemUsageTodayMs(ctx, mainPkgs.toSet(), nowMs)
-        val lines = mainPkgs.mapNotNull { pkg ->
-            val name = constitution.appRules[pkg]?.appName ?: pkg
-            val ms = totals[pkg] ?: 0L
-            "$name：${formatDurationShort(ms)}"
-        }
-        nativeUsageSummaryText.text = "今日系统级使用时长（与小米健康统计同源）：\n" + lines.joinToString("  ·  ")
-    }
-
-    private fun querySystemUsageTodayMs(
-        ctx: Context,
-        targetPackages: Set<String>,
-        nowMs: Long
-    ): Map<String, Long> {
-        val usm = ctx.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return emptyMap()
-        val startOfDay = GuardianEventStore.computeStartOfDayMs(nowMs)
-        val events = runCatching { usm.queryEvents(startOfDay, nowMs) }.getOrNull() ?: return emptyMap()
-        val activeStart = mutableMapOf<String, Long>()
-        val totals = mutableMapOf<String, Long>()
-        val event = UsageEvents.Event()
-        while (events.hasNextEvent()) {
-            events.getNextEvent(event)
-            val pkg = event.packageName ?: continue
-            if (pkg !in targetPackages) continue
-            when (event.eventType) {
-                UsageEvents.Event.ACTIVITY_RESUMED -> {
-                    activeStart.putIfAbsent(pkg, event.timeStamp)
-                }
-                UsageEvents.Event.ACTIVITY_PAUSED,
-                UsageEvents.Event.ACTIVITY_STOPPED -> {
-                    val started = activeStart.remove(pkg) ?: continue
-                    if (event.timeStamp > started) {
-                        totals[pkg] = (totals[pkg] ?: 0L) + (event.timeStamp - started)
-                    }
-                }
-            }
-        }
-        activeStart.forEach { (pkg, started) ->
-            if (nowMs > started) {
-                totals[pkg] = (totals[pkg] ?: 0L) + (nowMs - started)
-            }
-        }
-        return totals
-    }
-
-    private fun formatDurationShort(ms: Long): String {
-        val totalMinutes = ms / 60_000L
-        if (totalMinutes <= 0L) {
-            val secs = (ms / 1000L).coerceAtLeast(0L)
-            return if (secs == 0L) "0分钟" else "${secs}秒"
-        }
-        val hours = totalMinutes / 60L
-        val mins = totalMinutes % 60L
-        return if (hours > 0L) "${hours}小时${mins}分钟" else "${mins}分钟"
     }
 
     private fun renderActiveGrants() {

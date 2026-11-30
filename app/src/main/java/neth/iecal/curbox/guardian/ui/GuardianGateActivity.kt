@@ -32,6 +32,7 @@ import neth.iecal.curbox.guardian.ui.GuardianUiHelpers.dp
 import neth.iecal.curbox.guardian.ui.GuardianUiHelpers.outlinedButton
 import neth.iecal.curbox.guardian.ui.GuardianUiHelpers.primaryButton
 import neth.iecal.curbox.guardian.ui.GuardianUiHelpers.titleText
+import neth.iecal.curbox.guardian.ui.GuardianUiHelpers.wrapWithWindowInsets
 
 class GuardianGateActivity : AppCompatActivity() {
 
@@ -73,6 +74,7 @@ class GuardianGateActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        neth.iecal.curbox.guardian.enforcement.GuardianShieldOverlay.dismiss(this)
         isResumed = true
         activePackage = targetPackage
         refreshRuleAndQuota()
@@ -87,7 +89,7 @@ class GuardianGateActivity : AppCompatActivity() {
     }
 
     private fun buildUi() {
-        val (scroll, col) = createScrollRoot(this)
+        val (scroll, col) = createScrollRoot(this, bottomInsetDp = 16)
 
         val (_, headerBox) = createCard(this, com.google.android.material.R.attr.colorPrimaryContainer).also { (c, _) ->
             col.addView(c)
@@ -191,7 +193,19 @@ class GuardianGateActivity : AppCompatActivity() {
         decisionCard.visibility = View.GONE
         col.addView(resCard)
 
-        setContentView(scroll)
+        val scrollToSubmit = Runnable {
+            scroll.postDelayed({
+                scroll.smoothScrollTo(0, submitBtn.bottom)
+            }, 180L)
+        }
+        reasonInput.setOnFocusChangeListener { _, hasFocus ->
+            if (hasFocus) scrollToSubmit.run()
+        }
+        reasonInput.setOnClickListener {
+            scrollToSubmit.run()
+        }
+
+        setContentView(wrapWithWindowInsets(scroll))
     }
 
     private fun applyIntent(i: Intent) {

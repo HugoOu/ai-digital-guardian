@@ -8,21 +8,27 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
-import android.view.accessibility.AccessibilityWindowInfo
+import android.view.inputmethod.InputMethodManager
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import com.google.gson.Gson
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import neth.iecal.curbox.Constants
 import neth.iecal.curbox.R
 import neth.iecal.curbox.data.models.AppBlockerWarningScreenConfig
@@ -32,6 +38,7 @@ import neth.iecal.curbox.data.models.upgradeLegacyAppGroupConfigs
 import neth.iecal.curbox.guardian.enforcement.ActiveGrant
 import neth.iecal.curbox.guardian.enforcement.GuardianActionReceiver
 import neth.iecal.curbox.guardian.enforcement.GuardianEnforcementBridge
+import neth.iecal.curbox.guardian.enforcement.GuardianShieldOverlay
 import neth.iecal.curbox.guardian.enforcement.InterceptDecision
 import neth.iecal.curbox.guardian.focus.ActiveFocusSession
 import neth.iecal.curbox.guardian.focus.GuardianFocusManager
@@ -73,8 +80,7 @@ class AppBlocker : BaseBlocker() {
         const val EXTRA_WARNING_SCREEN_VISIBLE = "warning_screen_visible"
         private const val TARGET_EVENTS_MASK =
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
-                AccessibilityEvent.TYPE_WINDOWS_CHANGED or
-                AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+                AccessibilityEvent.TYPE_VIEW_CLICKED
     }
 
     private lateinit var prefs: SharedPreferences
@@ -99,12 +105,18 @@ class AppBlocker : BaseBlocker() {
     private lateinit var usageStats : UsageStatsHelper
     private var lastPackage = ""
     private lateinit var service: BaseBlockingService
-    private var settingsJob: kotlinx.coroutines.Job? = null
+    private val ioScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private var settingsJob: Job? = null
+    private var watchdogJob: Job? = null
     private var lastGuardianGatePackage = ""
+    private var lastPreLaunchGatePackage = ""
     private var lastGuardianGateUptimeMs = 0L
+    private var lastPreLaunchGateUptimeMs = 0L
     private var lastFocusLockUptimeMs = 0L
-    private var lastContentCheckUptimeMs = 0L
+    private var lastPreLaunchFocusUptimeMs = 0L
     private var defaultLauncherPackage: String? = null
+    @Volatile
+    private var launcherLabelToPackages: Map<String, List<String>> = emptyMap()
 
 
     // responsible to trigger a recheck for what app user is currently using even when no event is received. Used in putting the usage recheck logic into
@@ -119,24 +131,49 @@ class AppBlocker : BaseBlocker() {
     private var usageStatsManager: UsageStatsManager? = null
     private var powerManager: PowerManager? = null
 
-    private val ignoredApps = mutableListOf("com.android.systemui")
+    private val ignoredApps = mutableSetOf("com.android.systemui")
 
-    private val foregroundWatchdogRunnable = object : Runnable {
-        override fun run() {
-            try {
-                val interactive = powerManager?.isInteractive != false
-                if (interactive) {
+    private fun startIoWatchdog() {
+        watchdogJob?.cancel()
+        watchdogJob = ioScope.launch {
+            while (isActive) {
+                delay(1200L)
+                try {
+                    val interactive = powerManager?.isInteractive != false
+                    if (!interactive) continue
+
                     val now = System.currentTimeMillis()
-                    GuardianFocusManager.completeFocusNaturally(service, focusSoundPlayer, now)
-                    val fgPkg = resolveRealForegroundPackage(allowUsageStatsFallback = true)
-                    if (fgPkg != null) {
-                        evaluateForegroundPackage(fgPkg, now)
+                    val finishedFocus = GuardianFocusManager.completeFocusNaturally(service, focusSoundPlayer, now)
+                    if (finishedFocus) {
+                        withContext(Dispatchers.Main) {
+                            if (this@AppBlocker::focusTimerNotification.isInitialized) {
+                                focusTimerNotification.stopTimer()
+                            }
+                        }
                     }
+
+                    if (GuardianGateActivity.isResumed || GuardianFocusLockActivity.isResumed) {
+                        continue
+                    }
+
+                    val fgPkg = queryLatestUsageForegroundPackage() ?: continue
+                    if (fgPkg == service.packageName ||
+                        fgPkg == defaultLauncherPackage ||
+                        ignoredApps.contains(fgPkg)
+                    ) {
+                        continue
+                    }
+
+                    if (isPotentiallyBlocked(fgPkg, now)) {
+                        withContext(Dispatchers.Main) {
+                            evaluateForegroundPackage(fgPkg, System.currentTimeMillis())
+                        }
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e("AppBlocker", "IO foreground watchdog error", e)
                 }
-            } catch (e: Exception) {
-                Log.e("AppBlocker", "Foreground watchdog error", e)
-            } finally {
-                handler.postDelayed(this, 1000L)
             }
         }
     }
@@ -145,57 +182,68 @@ class AppBlocker : BaseBlocker() {
         if (event == null || (event.eventType and TARGET_EVENTS_MASK) == 0) return
 
         val now = System.currentTimeMillis()
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
-            val uptime = SystemClock.uptimeMillis()
-            if (uptime - lastContentCheckUptimeMs < 300L) return
-            lastContentCheckUptimeMs = uptime
-            // Ignore content-change event.packageName to avoid wrong-app blocks; inspect real window stack only.
-            val realFg = resolveRealForegroundPackage(allowUsageStatsFallback = false) ?: return
-            evaluateForegroundPackage(realFg, now)
+        val eventPkg = event.packageName?.toString()
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
+            if (!eventPkg.isNullOrBlank() && eventPkg == defaultLauncherPackage) {
+                handleLauncherIconClick(event, now)
+            }
             return
         }
 
-        val eventPkg = event.packageName?.toString()
-        val realFg = resolveRealForegroundPackage(allowUsageStatsFallback = false)
-        if (realFg != null) {
-            evaluateForegroundPackage(realFg, now)
+        if (eventPkg.isNullOrBlank()) return
+        if (eventPkg == defaultLauncherPackage) {
+            lastPackage = ""
+            return
+        }
+        if (eventPkg == service.packageName || ignoredApps.contains(eventPkg)) {
+            return
         }
 
-        // HyperOS open animations can deliver transition events before the new window settles.
-        if (eventPkg != null && eventPkg != realFg && isPotentiallyBlocked(eventPkg, now)) {
-            scheduleDelayedForegroundChecks(eventPkg)
+        // Fast O(1) interception directly on window state transitions (no service.windows Binder scan).
+        evaluateForegroundPackage(eventPkg, now, fromPreLaunch = false)
+    }
+
+    private fun handleLauncherIconClick(event: AccessibilityEvent, now: Long) {
+        val candidates = linkedSetOf<String>()
+        event.contentDescription?.toString()?.let { candidates.add(it) }
+        event.text.forEach { cs -> cs?.toString()?.let { candidates.add(it) } }
+        if (candidates.isEmpty()) {
+            val source = runCatching { event.source }.getOrNull()
+            if (source != null) {
+                try {
+                    source.contentDescription?.toString()?.let { candidates.add(it) }
+                    source.text?.toString()?.let { candidates.add(it) }
+                } finally {
+                    @Suppress("DEPRECATION")
+                    source.recycle()
+                }
+            }
         }
+        if (candidates.isEmpty()) return
+
+        val matchedPackages = linkedSetOf<String>()
+        val labelMap = launcherLabelToPackages
+        for (raw in candidates) {
+            val normalized = normalizeLauncherLabel(raw) ?: continue
+            labelMap[normalized]?.let { matchedPackages.addAll(it) }
+            val primaryToken = normalized.split('，', ',', '(', '（').firstOrNull()?.trim()
+            if (!primaryToken.isNullOrEmpty() && primaryToken != normalized) {
+                labelMap[primaryToken]?.let { matchedPackages.addAll(it) }
+            }
+        }
+        if (matchedPackages.isEmpty()) return
+
+        val targetPkg = matchedPackages.firstOrNull { isPotentiallyBlocked(it, now) } ?: return
+        Log.d("AppBlocker", "Pre-launch launcher click interception for $targetPkg")
+        evaluateForegroundPackage(targetPkg, now, fromPreLaunch = true)
+    }
+
+    private fun normalizeLauncherLabel(raw: String?): String? {
+        val trimmed = raw?.trim()?.lowercase()
+        return if (trimmed.isNullOrEmpty()) null else trimmed
     }
 
     private fun resolveRealForegroundPackage(allowUsageStatsFallback: Boolean): String? {
-        runCatching {
-            val windows = service.windows
-            var activeAppPkg: String? = null
-            var focusedAppPkg: String? = null
-            for (win in windows) {
-                if (win.type == AccessibilityWindowInfo.TYPE_APPLICATION) {
-                    val root = win.root
-                    val pkg = try {
-                        root?.packageName?.toString()
-                    } finally {
-                        @Suppress("DEPRECATION")
-                        root?.recycle()
-                    }
-                    if (!pkg.isNullOrBlank()) {
-                        if (win.isActive) {
-                            activeAppPkg = pkg
-                            break
-                        }
-                        if (win.isFocused && focusedAppPkg == null) {
-                            focusedAppPkg = pkg
-                        }
-                    }
-                }
-            }
-            if (activeAppPkg != null) return activeAppPkg
-            if (focusedAppPkg != null) return focusedAppPkg
-        }
-
         val rootPkg = runCatching {
             val root = service.rootInActiveWindow
             try {
@@ -217,7 +265,7 @@ class AppBlocker : BaseBlocker() {
         val usm = usageStatsManager ?: return null
         return runCatching {
             val now = System.currentTimeMillis()
-            val events = usm.queryEvents(now - 5_000L, now) ?: return@runCatching null
+            val events = usm.queryEvents(now - 60_000L, now) ?: return@runCatching null
             val ev = UsageEvents.Event()
             var latestPkg: String? = null
             val backgrounded = mutableSetOf<String>()
@@ -256,31 +304,11 @@ class AppBlocker : BaseBlocker() {
         }
     }
 
-    private fun scheduleDelayedForegroundChecks(triggerPkg: String) {
-        val k1 = "fg_settle_120:$triggerPkg"
-        val k2 = "fg_settle_400:$triggerPkg"
-        activeRunnables.remove(k1)?.let { handler.removeCallbacks(it) }
-        activeRunnables.remove(k2)?.let { handler.removeCallbacks(it) }
-
-        val r1 = Runnable {
-            activeRunnables.remove(k1)
-            resolveRealForegroundPackage(allowUsageStatsFallback = true)?.let {
-                evaluateForegroundPackage(it, System.currentTimeMillis())
-            }
-        }
-        val r2 = Runnable {
-            activeRunnables.remove(k2)
-            resolveRealForegroundPackage(allowUsageStatsFallback = true)?.let {
-                evaluateForegroundPackage(it, System.currentTimeMillis())
-            }
-        }
-        activeRunnables[k1] = r1
-        activeRunnables[k2] = r2
-        handler.postDelayed(r1, 120L)
-        handler.postDelayed(r2, 400L)
-    }
-
-    private fun evaluateForegroundPackage(packageName: String, now: Long) {
+    private fun evaluateForegroundPackage(
+        packageName: String,
+        now: Long,
+        fromPreLaunch: Boolean = false
+    ) {
         if (packageName == service.packageName || packageName == defaultLauncherPackage) {
             lastPackage = ""
             return
@@ -297,7 +325,7 @@ class AppBlocker : BaseBlocker() {
             scheduleGuardianFocusTimers(focusSession, now)
         }
         if (GuardianFocusManager.shouldBlock(service, packageName, now) != null) {
-            blockWithGuardianFocusLock(packageName)
+            blockWithGuardianFocusLock(packageName, fromPreLaunch = fromPreLaunch)
             return
         }
 
@@ -308,7 +336,8 @@ class AppBlocker : BaseBlocker() {
                     packageName = packageName,
                     appName = decision.rule.appName,
                     insideSleep = decision.insideSleep,
-                    expired = false
+                    expired = false,
+                    fromPreLaunch = fromPreLaunch
                 )
                 return
             }
@@ -446,7 +475,9 @@ class AppBlocker : BaseBlocker() {
         if (this::focusSoundPlayer.isInitialized) {
             focusSoundPlayer.release()
         }
+        GuardianShieldOverlay.dismiss(service)
         activeRunnables.clear()
+        watchdogJob?.cancel()
         settingsJob?.cancel()
     }
 
@@ -469,11 +500,16 @@ class AppBlocker : BaseBlocker() {
         usageStats = UsageStatsHelper(service)
         loadPersistedData()
 
-        ignoredApps.add(getCurrentKeyboardPackageName(service)?:"com.google.android.inputmethod.latin")
+        ignoredApps.add(getCurrentKeyboardPackageName(service) ?: "com.google.android.inputmethod.latin")
+        (service.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
+            ?.enabledInputMethodList
+            ?.forEach { info ->
+                info.packageName?.let { ignoredApps.add(it) }
+            }
         ignoredApps.add("com.google.android.apps.wellbeing")
 
-        handler.removeCallbacks(foregroundWatchdogRunnable)
-        handler.postDelayed(foregroundWatchdogRunnable, 1000L)
+        refreshLauncherLabelMap()
+        startIoWatchdog()
         GuardianFocusManager.getActiveSession(service)?.let {
             scheduleGuardianFocusTimers(it, System.currentTimeMillis())
         }
@@ -651,21 +687,65 @@ class AppBlocker : BaseBlocker() {
         handler.postDelayed(runnable, delayMillis)
     }
 
-    private fun blockWithGuardianFocusLock(packageName: String) {
-        val nowUptime = SystemClock.uptimeMillis()
-        if (GuardianFocusLockActivity.isResumed && nowUptime - lastFocusLockUptimeMs < 350L) {
-            return
+    private fun refreshLauncherLabelMap() {
+        ioScope.launch {
+            val map = mutableMapOf<String, MutableList<String>>()
+            runCatching {
+                val constitution = GuardianEnforcementBridge.getActiveConstitution(service)
+                constitution.appRules.forEach { (pkg, rule) ->
+                    normalizeLauncherLabel(rule.appName)?.let { key ->
+                        map.getOrPut(key) { mutableListOf() }.add(pkg)
+                    }
+                }
+                val pm = service.packageManager
+                val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                val resolveInfos = pm.queryIntentActivities(mainIntent, PackageManager.MATCH_ALL)
+                for (ri in resolveInfos) {
+                    val pkg = ri.activityInfo?.packageName ?: continue
+                    val actLabel = normalizeLauncherLabel(ri.loadLabel(pm).toString())
+                    if (actLabel != null) {
+                        val list = map.getOrPut(actLabel) { mutableListOf() }
+                        if (pkg !in list) list.add(pkg)
+                    }
+                    val appInfo = ri.activityInfo?.applicationInfo
+                    val appLabel = normalizeLauncherLabel(
+                        appInfo?.let { pm.getApplicationLabel(it).toString() }
+                    )
+                    if (appLabel != null) {
+                        val list = map.getOrPut(appLabel) { mutableListOf() }
+                        if (pkg !in list) list.add(pkg)
+                    }
+                }
+            }.onFailure {
+                Log.w("AppBlocker", "Failed to build launcher label cache", it)
+            }
+            launcherLabelToPackages = map
         }
-        if (nowUptime - lastFocusLockUptimeMs < 350L) {
-            return
-        }
-        lastFocusLockUptimeMs = nowUptime
-        lastPackage = ""
+    }
 
-        val appLabel = runCatching {
+    private fun resolveAppLabel(packageName: String): String {
+        val ruleLabel = GuardianEnforcementBridge.getActiveConstitution(service).appRules[packageName]?.appName
+        if (!ruleLabel.isNullOrBlank()) return ruleLabel
+        return runCatching {
             val ai = service.packageManager.getApplicationInfo(packageName, 0)
             service.packageManager.getApplicationLabel(ai).toString()
         }.getOrDefault(packageName)
+    }
+
+    private fun blockWithGuardianFocusLock(packageName: String, fromPreLaunch: Boolean = false) {
+        if (GuardianFocusLockActivity.isResumed) return
+        val nowUptime = SystemClock.uptimeMillis()
+        if (fromPreLaunch) {
+            if (nowUptime - lastPreLaunchFocusUptimeMs < 350L) return
+            lastPreLaunchFocusUptimeMs = nowUptime
+        } else {
+            if (nowUptime - lastFocusLockUptimeMs < 180L) return
+            lastFocusLockUptimeMs = nowUptime
+        }
+        lastPackage = ""
+
+        val appLabel = resolveAppLabel(packageName)
+        GuardianShieldOverlay.show(service, appLabel, "🔒 专注锁屏守护中")
 
         val lockIntent = Intent(service, GuardianFocusLockActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -681,22 +761,29 @@ class AppBlocker : BaseBlocker() {
         packageName: String,
         appName: String,
         insideSleep: Boolean,
-        expired: Boolean
+        expired: Boolean,
+        fromPreLaunch: Boolean = false
     ) {
+        if (GuardianGateActivity.isResumed && GuardianGateActivity.activePackage == packageName) {
+            return
+        }
         val nowUptime = SystemClock.uptimeMillis()
-        if (GuardianGateActivity.isResumed &&
-            GuardianGateActivity.activePackage == packageName &&
-            nowUptime - lastGuardianGateUptimeMs < 350L
-        ) {
-            return
+        if (fromPreLaunch) {
+            if (lastPreLaunchGatePackage == packageName && nowUptime - lastPreLaunchGateUptimeMs < 350L) {
+                return
+            }
+            lastPreLaunchGatePackage = packageName
+            lastPreLaunchGateUptimeMs = nowUptime
+        } else {
+            if (lastGuardianGatePackage == packageName && nowUptime - lastGuardianGateUptimeMs < 180L) {
+                return
+            }
+            lastGuardianGatePackage = packageName
+            lastGuardianGateUptimeMs = nowUptime
         }
-        if (lastGuardianGatePackage == packageName && nowUptime - lastGuardianGateUptimeMs < 350L) {
-            return
-        }
-        lastGuardianGatePackage = packageName
-        lastGuardianGateUptimeMs = nowUptime
 
-        Log.d("AppBlocker", "Guardian blocking $packageName (sleep=$insideSleep, expired=$expired)")
+        Log.d("AppBlocker", "Guardian blocking $packageName (preLaunch=$fromPreLaunch, sleep=$insideSleep, expired=$expired)")
+        GuardianShieldOverlay.show(service, appName)
         notificationManager.stopTimer()
         lastPackage = ""
 
@@ -719,6 +806,7 @@ class AppBlocker : BaseBlocker() {
             putExtra(GuardianGateActivity.EXTRA_APP_NAME, appName)
             putExtra(GuardianGateActivity.EXTRA_INSIDE_SLEEP, insideSleep)
             putExtra(GuardianGateActivity.EXTRA_EXPIRED, expired)
+            putExtra(GuardianGateActivity.EXTRA_PRE_LAUNCH, fromPreLaunch)
         }
         service.startActivity(gateIntent)
 
@@ -727,17 +815,22 @@ class AppBlocker : BaseBlocker() {
         activeRunnables.remove(verifyKey)?.let { handler.removeCallbacks(it) }
         val verifyRunnable = Runnable {
             activeRunnables.remove(verifyKey)
-            val currentPkg = resolveRealForegroundPackage(allowUsageStatsFallback = true)
-            if (currentPkg == packageName &&
-                !GuardianGateActivity.isResumed &&
-                GuardianEnforcementBridge.shouldIntercept(service, packageName) is InterceptDecision.Block
-            ) {
-                lastGuardianGatePackage = ""
-                blockWithGuardianGate(packageName, appName, insideSleep, expired)
+            if (GuardianGateActivity.isResumed) return@Runnable
+            ioScope.launch {
+                val currentPkg = queryLatestUsageForegroundPackage()
+                if (currentPkg == packageName &&
+                    !GuardianGateActivity.isResumed &&
+                    GuardianEnforcementBridge.shouldIntercept(service, packageName) is InterceptDecision.Block
+                ) {
+                    withContext(Dispatchers.Main) {
+                        lastGuardianGatePackage = ""
+                        blockWithGuardianGate(packageName, appName, insideSleep, expired, fromPreLaunch = false)
+                    }
+                }
             }
         }
         activeRunnables[verifyKey] = verifyRunnable
-        handler.postDelayed(verifyRunnable, 650L)
+        handler.postDelayed(verifyRunnable, 220L)
     }
 
     private fun scheduleGuardianFocusTimers(session: ActiveFocusSession, nowMs: Long) {
@@ -837,6 +930,7 @@ class AppBlocker : BaseBlocker() {
     }
 
     private fun handleGuardianRefresh() {
+        refreshLauncherLabelMap()
         val now = System.currentTimeMillis()
         val focusSession = GuardianFocusManager.getActiveSession(service, now)
         if (focusSession != null) {

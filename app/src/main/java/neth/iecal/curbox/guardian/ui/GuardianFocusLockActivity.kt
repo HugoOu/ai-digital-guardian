@@ -41,7 +41,7 @@ class GuardianFocusLockActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         onBackPressedDispatcher.addCallback(this) { goHomeAndFinish() }
 
-        val (scroll, col) = createScrollRoot(this)
+        val (scroll, col) = createScrollRoot(this, bottomInsetDp = 16)
         col.gravity = Gravity.CENTER_HORIZONTAL
 
         val (_, cardBox) = createCard(this, com.google.android.material.R.attr.colorPrimaryContainer)
@@ -86,7 +86,7 @@ class GuardianFocusLockActivity : AppCompatActivity() {
             ).apply { topMargin = dp(this@GuardianFocusLockActivity, 10) }
         })
 
-        setContentView(scroll)
+        setContentView(GuardianUiHelpers.wrapWithWindowInsets(scroll))
         applyIntent(intent)
     }
 
@@ -98,6 +98,7 @@ class GuardianFocusLockActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        neth.iecal.curbox.guardian.enforcement.GuardianShieldOverlay.dismiss(this)
         isResumed = true
         tickerHandler.removeCallbacks(ticker)
         ticker.run()

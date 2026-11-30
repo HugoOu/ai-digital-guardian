@@ -77,11 +77,17 @@ class FragmentActivity : AppCompatActivity() {
         ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.main)) { v, insets ->
             val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            val imeVisible = ime.bottom > 0
+            val allowBottomNav = bottomNav.tag as? Boolean == true
+
+            if (allowBottomNav) {
+                bottomNav.isVisible = !imeVisible
+            }
 
             // If bottom navigation is visible, it handles the bottom system bar inset itself.
-            // We only apply the bottom padding from system bars if the bottom nav is hidden.
+            // We only apply the bottom padding from system bars or IME if bottom nav is hidden.
             val bottomPadding = if (bottomNav.isVisible) {
-                ime.bottom // Only pad for keyboard if nav is visible
+                0
             } else {
                 maxOf(systemBars.bottom, ime.bottom)
             }
@@ -155,6 +161,7 @@ class FragmentActivity : AppCompatActivity() {
             }
             else -> {
                 // Show bottom nav for main fragments
+                bottomNav.tag = true
                 bottomNav.visibility = android.view.View.VISIBLE
 
                 if (savedInstanceState == null) {

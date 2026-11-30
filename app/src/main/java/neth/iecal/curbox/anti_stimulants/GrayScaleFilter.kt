@@ -51,6 +51,7 @@ class GrayScaleFilter : BaseBlocker() {
     private var grayscaleGroups: List<GrayscaleGroup> = emptyList()
 
     fun doGrayscaleCheck(event: AccessibilityEvent?) {
+        if (grayscaleGroups.isEmpty()) return
         if (event == null || (event.eventType and TARGET_EVENTS_MASK) == 0) return
 
         val currentPackageName = event.packageName?.toString() ?: return

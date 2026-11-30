@@ -5,8 +5,11 @@ import android.content.res.ColorStateList
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.widget.NestedScrollView
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
@@ -24,7 +27,10 @@ internal object GuardianUiHelpers {
     fun themeColor(context: Context, attrRes: Int, fallback: Int = 0xFF016B5D.toInt()): Int =
         MaterialColors.getColor(context, attrRes, fallback)
 
-    fun createScrollRoot(context: Context): Pair<NestedScrollView, LinearLayout> {
+    fun createScrollRoot(
+        context: Context,
+        bottomInsetDp: Int = 88
+    ): Pair<NestedScrollView, LinearLayout> {
         val scroll = NestedScrollView(context).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -35,13 +41,45 @@ internal object GuardianUiHelpers {
         val col = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             val pad = dp(context, 16)
-            setPadding(pad, pad, pad, dp(context, 96))
+            setPadding(pad, pad, pad, dp(context, bottomInsetDp))
         }
         scroll.addView(
             col,
             ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         )
         return scroll to col
+    }
+
+    fun wrapWithWindowInsets(scrollView: NestedScrollView): FrameLayout {
+        val ctx = scrollView.context
+        scrollView.isFillViewport = true
+        val wrapper = FrameLayout(ctx).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(themeColor(ctx, android.R.attr.colorBackground, 0xFFF5FBF8.toInt()))
+        }
+        wrapper.addView(
+            scrollView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        ViewCompat.setOnApplyWindowInsetsListener(wrapper) { view, insets ->
+            val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            view.setPadding(
+                systemBars.left,
+                systemBars.top,
+                systemBars.right,
+                maxOf(systemBars.bottom, ime.bottom)
+            )
+            WindowInsetsCompat.CONSUMED
+        }
+        ViewCompat.requestApplyInsets(wrapper)
+        return wrapper
     }
 
     fun createCard(
