@@ -203,6 +203,9 @@ class AppBlockerService : BaseBlockingService() {
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
     override fun onServiceConnected() {
         super.onServiceConnected()
+        appBlocker.onObservedForegroundPackage = { pkg ->
+            calibrationTracker.onForegroundPackageHint(pkg)
+        }
         appBlocker.setupAppBlocker(this)
         calibrationTracker.setup(this)
         autoDnd.setup(this)

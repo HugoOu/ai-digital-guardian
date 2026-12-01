@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.inputmethod.InputMethodManager
 import androidx.core.app.NotificationCompat
@@ -20,12 +21,14 @@ import neth.iecal.curbox.utils.PermissionUtils
 
 /**
  * Lightweight passive Activity trajectory collector wired into AppBlockerService.
- * Only listens to TYPE_WINDOW_STATE_CHANGED (O(1) memory, zero view-hierarchy traversal) and
- * sends a quiet 1-tap ESM notification when exiting sessions longer than the configured threshold.
+ * Listens to TYPE_WINDOW_STATE_CHANGED (plus IO foreground package hints when HyperOS
+ * Launcher skips accessibility window transitions) and posts a visible high-priority
+ * 1-tap ESM notification when exiting sessions longer than the configured threshold.
  */
 class CalibrationTracker {
 
     private val ioScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val sessionLock = Any()
     private lateinit var appContext: Context
     private lateinit var store: CalibrationStore
     private val ignoredPackages = mutableSetOf("com.android.systemui")
@@ -54,8 +57,10 @@ class CalibrationTracker {
 
         val config = CalibrationConfigStore.load(appContext)
         if (!config.enabled) {
-            if (activePackage != null) {
-                finalizeCurrentSession(System.currentTimeMillis(), config)
+            synchronized(sessionLock) {
+                if (activePackage != null) {
+                    finalizeCurrentSessionLocked(System.currentTimeMillis(), config)
+                }
             }
             return
         }
@@ -68,43 +73,65 @@ class CalibrationTracker {
         val rules = GuardianEnforcementBridge.getActiveConstitution(appContext, now).appRules
         val rule = rules[pkg]
 
-        if (rule == null) {
-            if (activePackage != null) {
-                finalizeCurrentSession(now, config)
+        synchronized(sessionLock) {
+            if (rule == null) {
+                if (activePackage != null) {
+                    finalizeCurrentSessionLocked(now, config)
+                }
+                return
             }
-            return
-        }
 
-        if (activePackage != null && activePackage != pkg) {
-            finalizeCurrentSession(now, config)
-        }
+            if (activePackage != null && activePackage != pkg) {
+                finalizeCurrentSessionLocked(now, config)
+            }
 
-        if (activePackage == null) {
-            activePackage = pkg
-            activeAppName = rule.appName
-            sessionStartMs = now
-            activeClassName = cls
-            segmentStartMs = now
-            segments = mutableListOf()
-            return
-        }
+            if (activePackage == null) {
+                activePackage = pkg
+                activeAppName = rule.appName
+                sessionStartMs = now
+                activeClassName = cls
+                segmentStartMs = now
+                segments = mutableListOf()
+                return
+            }
 
-        if (cls.isNotEmpty() && cls != activeClassName) {
-            closeCurrentSegment(now)
-            activeClassName = cls
-            segmentStartMs = now
+            if (cls.isNotEmpty() && cls != activeClassName) {
+                closeCurrentSegmentLocked(now)
+                activeClassName = cls
+                segmentStartMs = now
+            }
+        }
+    }
+
+    /**
+     * Called by AppBlocker's IO watchdog when UsageStats reports a foreground package switch
+     * (catches Xiaomi HyperOS transitions where Launcher doesn't emit TYPE_WINDOW_STATE_CHANGED).
+     */
+    fun onForegroundPackageHint(packageName: String?) {
+        if (!this::appContext.isInitialized || packageName.isNullOrBlank()) return
+        if (packageName in ignoredPackages) return
+        val config = CalibrationConfigStore.load(appContext)
+        synchronized(sessionLock) {
+            val current = activePackage ?: return
+            if (packageName != current) {
+                finalizeCurrentSessionLocked(System.currentTimeMillis(), config)
+            }
         }
     }
 
     fun onDestroy() {
-        if (this::appContext.isInitialized && activePackage != null) {
+        if (this::appContext.isInitialized) {
             val config = CalibrationConfigStore.load(appContext)
-            finalizeCurrentSession(System.currentTimeMillis(), config)
+            synchronized(sessionLock) {
+                if (activePackage != null) {
+                    finalizeCurrentSessionLocked(System.currentTimeMillis(), config)
+                }
+            }
         }
         ioScope.cancel()
     }
 
-    private fun closeCurrentSegment(nowMs: Long) {
+    private fun closeCurrentSegmentLocked(nowMs: Long) {
         val pkg = activePackage ?: return
         if (segmentStartMs <= 0L || nowMs <= segmentStartMs) return
         val durSec = ((nowMs - segmentStartMs) / 1000L).toInt().coerceAtLeast(1)
@@ -112,9 +139,9 @@ class CalibrationTracker {
         segments.add(ActivitySegment(activeClassName, info.surface, info.label, durSec))
     }
 
-    private fun finalizeCurrentSession(nowMs: Long, config: CalibrationConfig) {
+    private fun finalizeCurrentSessionLocked(nowMs: Long, config: CalibrationConfig) {
         val pkg = activePackage ?: return
-        closeCurrentSegment(nowMs)
+        closeCurrentSegmentLocked(nowMs)
 
         val totalSec = ((nowMs - sessionStartMs) / 1000L).toInt()
         val capturedAppName = activeAppName
@@ -128,7 +155,7 @@ class CalibrationTracker {
         segmentStartMs = 0L
         segments = mutableListOf()
 
-        if (totalSec < 10 || capturedSegments.isEmpty()) return
+        if (totalSec < MIN_RECORD_SEC || capturedSegments.isEmpty()) return
 
         val session = CalibrationAnalyzer.buildSessionFromSegments(
             packageName = pkg,
@@ -138,6 +165,7 @@ class CalibrationTracker {
             rawSegments = capturedSegments,
             source = "realtime"
         )
+        Log.d(TAG, "Finalized calibration session pkg=$pkg durationSec=${session.durationSec}")
 
         ioScope.launch {
             val rowId = store.insertSession(session)
@@ -146,57 +174,97 @@ class CalibrationTracker {
                 session.durationSec >= config.esmMinSessionSeconds &&
                 PermissionUtils.isNotificationPermissionGiven(appContext)
             ) {
-                postEsmNotification(rowId, session)
+                postEsmNotification(appContext, rowId, session)
             }
         }
-    }
-
-    private fun postEsmNotification(sessionId: Long, session: CalibrationSession) {
-        val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        val channel = NotificationChannel(
-            CHANNEL_ESM,
-            "习惯标定 1 秒打标提醒",
-            NotificationManager.IMPORTANCE_LOW
-        ).apply {
-            description = "退出受控应用时轻提示选择本次使用分类（L0/L1/L2）"
-        }
-        nm.createNotificationChannel(channel)
-
-        val notifId = 4100 + (sessionId % 500).toInt()
-
-        fun buildAction(label: String, title: String, reqOffset: Int): NotificationCompat.Action {
-            val intent = Intent(appContext, GuardianActionReceiver::class.java).apply {
-                action = GuardianActionReceiver.ACTION_TAG_CALIBRATION
-                putExtra(GuardianActionReceiver.EXTRA_SESSION_ID, sessionId)
-                putExtra(GuardianActionReceiver.EXTRA_ESM_LABEL, label)
-                putExtra(GuardianActionReceiver.EXTRA_NOTIFICATION_ID, notifId)
-            }
-            val pi = PendingIntent.getBroadcast(
-                appContext,
-                notifId * 10 + reqOffset,
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            return NotificationCompat.Action.Builder(0, title, pi).build()
-        }
-
-        val durText = CalibrationAnalyzer.formatDurationSec(session.durationSec)
-        val notification = NotificationCompat.Builder(appContext, CHANNEL_ESM)
-            .setSmallIcon(R.drawable.icon)
-            .setContentTitle("${session.appName} 刚使用 $durText · 这段算哪类？")
-            .setContentText(session.surfaceSummary)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(session.surfaceSummary))
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setAutoCancel(true)
-            .addAction(buildAction("L0", "✅ L0 必要", 1))
-            .addAction(buildAction("L1", "☕ L1 休闲", 2))
-            .addAction(buildAction("L2", "🕳️ L2 刷屏", 3))
-            .build()
-
-        nm.notify(notifId, notification)
     }
 
     companion object {
-        private const val CHANNEL_ESM = "guardian_calibration_esm"
+        private const val TAG = "CalibrationTracker"
+        private const val MIN_RECORD_SEC = 5
+        const val CHANNEL_ESM = "guardian_calibration_esm_v2"
+
+        fun ensureEsmChannel(context: Context): NotificationManager? {
+            val nm = context.applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                ?: return null
+            val channel = NotificationChannel(
+                CHANNEL_ESM,
+                "习惯标定 1 秒打标提醒",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "退出受控应用时弹出快捷选择本次使用分类（L0/L1/L2）"
+                enableVibration(true)
+            }
+            nm.createNotificationChannel(channel)
+            return nm
+        }
+
+        fun postEsmNotification(context: Context, sessionId: Long, session: CalibrationSession) {
+            val appCtx = context.applicationContext
+            val nm = ensureEsmChannel(appCtx) ?: return
+            val notifId = 4100 + (sessionId % 500).toInt()
+
+            fun buildAction(label: String, title: String, reqOffset: Int): NotificationCompat.Action {
+                val intent = Intent(appCtx, GuardianActionReceiver::class.java).apply {
+                    action = GuardianActionReceiver.ACTION_TAG_CALIBRATION
+                    putExtra(GuardianActionReceiver.EXTRA_SESSION_ID, sessionId)
+                    putExtra(GuardianActionReceiver.EXTRA_ESM_LABEL, label)
+                    putExtra(GuardianActionReceiver.EXTRA_NOTIFICATION_ID, notifId)
+                }
+                val pi = PendingIntent.getBroadcast(
+                    appCtx,
+                    notifId * 10 + reqOffset,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                return NotificationCompat.Action.Builder(0, title, pi).build()
+            }
+
+            val durText = CalibrationAnalyzer.formatDurationSec(session.durationSec)
+            val notification = NotificationCompat.Builder(appCtx, CHANNEL_ESM)
+                .setSmallIcon(R.drawable.icon)
+                .setContentTitle("${session.appName} 刚使用 $durText · 这段算哪类？")
+                .setContentText(session.surfaceSummary)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(session.surfaceSummary))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_REMINDER)
+                .setDefaults(NotificationCompat.DEFAULT_VIBRATE)
+                .setAutoCancel(true)
+                .addAction(buildAction("L0", "✅ L0 必要", 1))
+                .addAction(buildAction("L1", "☕ L1 休闲", 2))
+                .addAction(buildAction("L2", "🕳️ L2 刷屏", 3))
+                .build()
+
+            nm.notify(notifId, notification)
+            Log.d(TAG, "Posted ESM notification id=$notifId sessionId=$sessionId app=${session.appName}")
+        }
+
+        fun sendTestEsmNotification(context: Context) {
+            val appCtx = context.applicationContext
+            val nm = ensureEsmChannel(appCtx) ?: return
+            val notifId = 4099
+            val notification = NotificationCompat.Builder(appCtx, CHANNEL_ESM)
+                .setSmallIcon(R.drawable.icon)
+                .setContentTitle("测试：小红书 刚使用 25秒 · 这段算哪类？")
+                .setContentText("🌊 小红书首页瀑布流 10秒 → 🔍 小红书搜索 15秒")
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_REMINDER)
+                .setDefaults(NotificationCompat.DEFAULT_VIBRATE)
+                .setAutoCancel(true)
+                .addAction(0, "✅ L0 必要", PendingIntent.getBroadcast(
+                    appCtx, 40991, Intent(GuardianActionReceiver.ACTION_TAG_CALIBRATION),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                ))
+                .addAction(0, "☕ L1 休闲", PendingIntent.getBroadcast(
+                    appCtx, 40992, Intent(GuardianActionReceiver.ACTION_TAG_CALIBRATION),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                ))
+                .addAction(0, "🕳️ L2 刷屏", PendingIntent.getBroadcast(
+                    appCtx, 40993, Intent(GuardianActionReceiver.ACTION_TAG_CALIBRATION),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                ))
+                .build()
+            nm.notify(notifId, notification)
+        }
     }
 }

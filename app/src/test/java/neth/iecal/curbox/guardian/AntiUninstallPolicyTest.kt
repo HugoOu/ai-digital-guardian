@@ -82,14 +82,75 @@ class AntiUninstallPolicyTest {
     }
 
     @Test
-    fun bouncesOnMiuiSecurityCenterAppDetailsForGuardian() {
-        assertTrue(
+    fun allowsPermissionScreensAndBouncesOnlyOnDangerousMiuiSecurityActions() {
+        // Viewing Guardian's App Info screen (to change battery, permissions, notifications) must NOT bounce
+        assertFalse(
             AntiUninstallPolicy.shouldBounce(
                 packageName = AntiUninstallPolicy.PKG_MIUI_SECURITY,
                 className = "com.miui.appmanager.ApplicationsDetailsActivity",
                 isViewClick = false,
-                windowTexts = listOf("应用信息", "AI Digital Guardian", "强行停止", "卸载", "清除数据"),
+                windowTexts = listOf("应用信息", "AI Digital Guardian", "权限管理", "通知管理", "电量消耗", "强行停止", "卸载"),
                 clickedTexts = emptyList(),
+                appIdentifiers = identifiers
+            )
+        )
+
+        // Clicking Uninstall / Force Stop inside Guardian's App Info MUST bounce
+        assertTrue(
+            AntiUninstallPolicy.shouldBounce(
+                packageName = AntiUninstallPolicy.PKG_MIUI_SECURITY,
+                className = "android.widget.TextView",
+                isViewClick = true,
+                windowTexts = listOf("应用信息", "AI Digital Guardian", "权限管理", "通知管理", "电量消耗"),
+                clickedTexts = listOf("卸载"),
+                appIdentifiers = identifiers
+            )
+        )
+
+        // Uninstall confirmation dialog in MIUI Security Center MUST bounce
+        assertTrue(
+            AntiUninstallPolicy.shouldBounce(
+                packageName = AntiUninstallPolicy.PKG_MIUI_SECURITY,
+                className = "miuix.appcompat.app.AlertDialog",
+                isViewClick = false,
+                windowTexts = listOf("是否卸载 AI Digital Guardian？", "确定", "取消", "卸载"),
+                clickedTexts = emptyList(),
+                appIdentifiers = identifiers
+            )
+        )
+    }
+
+    @Test
+    fun allowsUsageAccessAndOverlayClicksInSettingsButBlocksAccessibilityRowClick() {
+        assertFalse(
+            AntiUninstallPolicy.shouldBounce(
+                packageName = AntiUninstallPolicy.PKG_SETTINGS,
+                className = "androidx.recyclerview.widget.RecyclerView",
+                isViewClick = true,
+                windowTexts = listOf("有权查看使用情况的应用", "AI Digital Guardian", "允许访问使用记录"),
+                clickedTexts = listOf("AI Digital Guardian"),
+                appIdentifiers = identifiers
+            )
+        )
+
+        assertFalse(
+            AntiUninstallPolicy.shouldBounce(
+                packageName = AntiUninstallPolicy.PKG_SETTINGS,
+                className = "com.android.settings.SubSettings",
+                isViewClick = false,
+                windowTexts = listOf("显示在其他应用的上层", "AI Digital Guardian", "允许显示在其他应用的上层"),
+                clickedTexts = emptyList(),
+                appIdentifiers = identifiers
+            )
+        )
+
+        assertTrue(
+            AntiUninstallPolicy.shouldBounce(
+                packageName = AntiUninstallPolicy.PKG_SETTINGS,
+                className = "android.widget.LinearLayout",
+                isViewClick = true,
+                windowTexts = listOf("无障碍", "已下载的应用"),
+                clickedTexts = listOf("AI Digital Guardian 拦截守护"),
                 appIdentifiers = identifiers
             )
         )

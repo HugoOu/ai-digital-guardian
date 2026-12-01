@@ -64,7 +64,7 @@ data class CalibrationConfig(
     val enabled: Boolean = true,
     val observeOnlyMode: Boolean = false,
     val esmNotifyEnabled: Boolean = true,
-    val esmMinSessionSeconds: Int = 45
+    val esmMinSessionSeconds: Int = 10
 )
 
 data class CalibrationProfileSummary(

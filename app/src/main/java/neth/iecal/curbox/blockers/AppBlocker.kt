@@ -118,6 +118,9 @@ class AppBlocker : BaseBlocker() {
     @Volatile
     private var launcherLabelToPackages: Map<String, List<String>> = emptyMap()
 
+    @Volatile
+    var onObservedForegroundPackage: ((String) -> Unit)? = null
+
 
     // responsible to trigger a recheck for what app user is currently using even when no event is received. Used in putting the usage recheck logic into
     // cooldown for an app and later when the cooldown duration is over, trigger a recheck
@@ -157,6 +160,7 @@ class AppBlocker : BaseBlocker() {
                     }
 
                     val fgPkg = queryLatestUsageForegroundPackage() ?: continue
+                    onObservedForegroundPackage?.invoke(fgPkg)
                     if (fgPkg == service.packageName ||
                         fgPkg == defaultLauncherPackage ||
                         ignoredApps.contains(fgPkg)

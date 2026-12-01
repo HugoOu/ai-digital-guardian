@@ -20,6 +20,7 @@ import neth.iecal.curbox.guardian.calibration.CalibrationConfig
 import neth.iecal.curbox.guardian.calibration.CalibrationConfigStore
 import neth.iecal.curbox.guardian.calibration.CalibrationSession
 import neth.iecal.curbox.guardian.calibration.CalibrationStore
+import neth.iecal.curbox.guardian.calibration.CalibrationTracker
 import neth.iecal.curbox.guardian.enforcement.GuardianEnforcementBridge
 import neth.iecal.curbox.guardian.ui.GuardianUiHelpers.bodyText
 import neth.iecal.curbox.guardian.ui.GuardianUiHelpers.createCard
@@ -105,7 +106,7 @@ class GuardianCalibrationFragment : Fragment() {
             isSingleSelection = true
             isSelectionRequired = true
         }
-        val thresholds = listOf(30 to "30秒", 45 to "45秒", 120 to "2分钟")
+        val thresholds = listOf(5 to "5秒", 10 to "10秒", 30 to "30秒", 60 to "1分钟", 120 to "2分钟")
         for ((sec, label) in thresholds) {
             val chip = Chip(ctx).apply {
                 text = label
@@ -175,6 +176,17 @@ class GuardianCalibrationFragment : Fragment() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
         cfgBox.addView(btnRow)
+        cfgBox.addView(
+            outlinedButton(ctx, "发送测试打标通知（验证横幅提醒）") {
+                CalibrationTracker.sendTestEsmNotification(ctx)
+                Toast.makeText(ctx, "已发送测试通知，请查看顶部横幅或下拉通知栏", Toast.LENGTH_SHORT).show()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(ctx, 8) }
+            }
+        )
         col.addView(cfgCard)
 
         val (profileCard, profileBox) = createCard(ctx, com.google.android.material.R.attr.colorPrimaryContainer)

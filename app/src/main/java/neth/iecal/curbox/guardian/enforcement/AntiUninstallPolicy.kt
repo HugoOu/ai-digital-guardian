@@ -3,7 +3,8 @@ package neth.iecal.curbox.guardian.enforcement
 /**
  * Pure JVM decision policy for [neth.iecal.curbox.blockers.AntiUninstallBlocker].
  * Covers stock AOSP Settings as well as Xiaomi HyperOS/MIUI system UI flows
- * (`com.miui.securitycenter`, `com.miui.packageinstaller`, `com.miui.home`).
+ * (`com.miui.securitycenter`, `com.miui.packageinstaller`, `com.miui.home`) while allowing
+ * users to safely configure app permissions, battery policy, usage access, and notifications.
  */
 object AntiUninstallPolicy {
 
@@ -24,41 +25,52 @@ object AntiUninstallPolicy {
         PKG_MIUI_HOME
     )
 
-    private val SETTINGS_DANGEROUS_KEYWORDS = listOf(
-        "设备管理",
-        "取消激活",
-        "停用",
+    private val APP_INFO_SAFE_MARKERS = listOf(
+        "权限管理",
+        "通知管理",
+        "电量消耗",
+        "省电策略",
+        "应用权限",
+        "自启动",
+        "permissions",
+        "notifications",
+        "battery"
+    )
+
+    private val ACCESSIBILITY_OR_ADMIN_CONTEXT_MARKERS = listOf(
         "无障碍",
+        "已下载的应用",
         "使用服务",
-        "快捷方式",
-        "停止",
+        "无障碍快捷方式",
+        "设备管理",
+        "设备管理器",
+        "取消激活",
+        "accessibility",
+        "downloaded apps",
+        "device admin",
+        "deactivate"
+    )
+
+    private val DANGEROUS_ACTION_KEYWORDS = listOf(
         "卸载",
         "强行停止",
         "结束运行",
         "清除数据",
         "清除全部数据",
-        "device admin",
-        "deactivate",
-        "accessibility",
-        "shortcut",
         "uninstall",
         "force stop",
         "clear data"
     )
 
-    private val SECURITY_DANGEROUS_KEYWORDS = listOf(
-        "卸载",
-        "强行停止",
-        "结束运行",
-        "清除数据",
-        "清除全部数据",
-        "停用",
-        "取消激活",
-        "设备管理",
-        "uninstall",
-        "force stop",
-        "clear data",
-        "deactivate"
+    private val DIALOG_CONFIRM_MARKERS = listOf(
+        "确定",
+        "确认",
+        "取消",
+        "是否",
+        "删除",
+        "ok",
+        "cancel",
+        "delete"
     )
 
     private val LAUNCHER_UNINSTALL_KEYWORDS = listOf(
@@ -133,20 +145,43 @@ object AntiUninstallPolicy {
             return matchesApp(normWindow) || matchesApp(normClicked)
         }
 
-        // Case 3: System Settings (Accessibility / Device Admin / App Details).
+        // Case 3: System Settings (guard Accessibility/Device Admin & dangerous confirmation dialogs,
+        // while keeping Usage Access / Overlay / Notifications / Battery screens accessible).
         if (pkg == PKG_SETTINGS) {
             if (isViewClick && matchesApp(normClicked)) {
-                return true
+                val inAccessibilityOrAdmin = cls.contains("accessibility") ||
+                    cls.contains("deviceadmin") ||
+                    containsAny(normWindow, ACCESSIBILITY_OR_ADMIN_CONTEXT_MARKERS)
+                return inAccessibilityOrAdmin
             }
-            if (matchesApp(normWindow) && containsAny(normWindow, SETTINGS_DANGEROUS_KEYWORDS)) {
-                return true
+            if (matchesApp(normWindow)) {
+                if (containsAny(normWindow, ACCESSIBILITY_OR_ADMIN_CONTEXT_MARKERS)) {
+                    return true
+                }
+                if (containsAny(normWindow, DANGEROUS_ACTION_KEYWORDS) &&
+                    containsAny(normWindow, DIALOG_CONFIRM_MARKERS) &&
+                    !containsAny(normWindow, APP_INFO_SAFE_MARKERS)
+                ) {
+                    return true
+                }
             }
             return false
         }
 
-        // Case 4: Xiaomi Security Center App Info / Uninstaller entry.
+        // Case 4: Xiaomi Security Center App Info — allow viewing permissions/battery,
+        // only bounce on clicking dangerous actions or on confirmation dialog.
         if (pkg == PKG_MIUI_SECURITY) {
-            return matchesApp(normWindow) && containsAny(normWindow, SECURITY_DANGEROUS_KEYWORDS)
+            if (isViewClick && containsAny(normClicked, DANGEROUS_ACTION_KEYWORDS) && matchesApp(normWindow)) {
+                return true
+            }
+            if (matchesApp(normWindow) &&
+                containsAny(normWindow, DANGEROUS_ACTION_KEYWORDS) &&
+                containsAny(normWindow, DIALOG_CONFIRM_MARKERS) &&
+                !containsAny(normWindow, APP_INFO_SAFE_MARKERS)
+            ) {
+                return true
+            }
+            return false
         }
 
         // Case 5: Launcher (only bounce inside uninstall confirmation, never on normal home screen).
