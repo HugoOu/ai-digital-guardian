@@ -10,6 +10,7 @@ object CalibrationConfigStore {
     private const val KEY_OBSERVE_ONLY = "observe_only_mode"
     private const val KEY_ESM_NOTIFY = "esm_notify_enabled"
     private const val KEY_ESM_MIN_SEC = "esm_min_session_sec"
+    private const val KEY_USE_FLOATING_OVERLAY = "use_floating_overlay"
     private const val KEY_PREFS_VERSION = "prefs_version"
     private const val CURRENT_PREFS_VERSION = 2
 
@@ -34,7 +35,8 @@ object CalibrationConfigStore {
             enabled = prefs.getBoolean(KEY_ENABLED, true),
             observeOnlyMode = prefs.getBoolean(KEY_OBSERVE_ONLY, false),
             esmNotifyEnabled = prefs.getBoolean(KEY_ESM_NOTIFY, true),
-            esmMinSessionSeconds = minSec.coerceIn(5, 600)
+            esmMinSessionSeconds = minSec.coerceIn(5, 600),
+            useFloatingOverlay = prefs.getBoolean(KEY_USE_FLOATING_OVERLAY, false)
         ).also { cached = it }
     }
 
@@ -46,6 +48,7 @@ object CalibrationConfigStore {
             putBoolean(KEY_OBSERVE_ONLY, normalized.observeOnlyMode)
             putBoolean(KEY_ESM_NOTIFY, normalized.esmNotifyEnabled)
             putInt(KEY_ESM_MIN_SEC, normalized.esmMinSessionSeconds)
+            putBoolean(KEY_USE_FLOATING_OVERLAY, normalized.useFloatingOverlay)
             putInt(KEY_PREFS_VERSION, CURRENT_PREFS_VERSION)
         }
     }

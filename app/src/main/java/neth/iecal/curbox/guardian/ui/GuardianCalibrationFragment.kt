@@ -1,6 +1,8 @@
 package neth.iecal.curbox.guardian.ui
 
+import android.content.Intent
 import android.os.Bundle
+import android.provider.Settings
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -90,7 +92,7 @@ class GuardianCalibrationFragment : Fragment() {
         cfgBox.addView(enabledSwitch)
 
         val esmSwitch = MaterialSwitch(ctx).apply {
-            text = "退出受控应用时弹 1 秒打标通知（ESM）"
+            text = "退出受控应用时弹 1 秒打标通知（系统悬浮通知）"
             isChecked = currentCfg.esmNotifyEnabled
             setOnCheckedChangeListener { _, isChecked ->
                 currentCfg = currentCfg.copy(esmNotifyEnabled = isChecked)
@@ -98,6 +100,16 @@ class GuardianCalibrationFragment : Fragment() {
             }
         }
         cfgBox.addView(esmSwitch)
+
+        val overlayModeSwitch = MaterialSwitch(ctx).apply {
+            text = "改用自定义顶部悬浮条（若系统横幅折叠按钮可开启）"
+            isChecked = currentCfg.useFloatingOverlay
+            setOnCheckedChangeListener { _, isChecked ->
+                currentCfg = currentCfg.copy(useFloatingOverlay = isChecked)
+                CalibrationConfigStore.save(ctx, currentCfg)
+            }
+        }
+        cfgBox.addView(overlayModeSwitch)
 
         cfgBox.addView(bodyText(ctx, "触发打标提醒的最短单次停留时长：", 13f).apply {
             setPadding(0, dp(ctx, 6), 0, dp(ctx, 4))
@@ -176,17 +188,45 @@ class GuardianCalibrationFragment : Fragment() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
         cfgBox.addView(btnRow)
-        cfgBox.addView(
-            outlinedButton(ctx, "发送测试打标通知（验证横幅提醒）") {
-                CalibrationTracker.sendTestEsmNotification(ctx)
-                Toast.makeText(ctx, "已发送测试通知，请查看顶部横幅或下拉通知栏", Toast.LENGTH_SHORT).show()
-            }.apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(ctx, 8) }
+        val esmActionRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(ctx, 8) }
+        }
+        esmActionRow.addView(outlinedButton(ctx, "开启系统悬浮通知") {
+            CalibrationTracker.ensureEsmChannel(ctx)
+            val channelIntent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+                putExtra(Settings.EXTRA_CHANNEL_ID, CalibrationTracker.CHANNEL_ESM)
             }
-        )
+            try {
+                startActivity(channelIntent)
+            } catch (_: Exception) {
+                startActivity(
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                        putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+                    }
+                )
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(ctx, 8)
+            }
+        })
+        esmActionRow.addView(outlinedButton(ctx, "发送测试打标提醒") {
+            val showedBanner = CalibrationTracker.triggerTestEsmPrompt(ctx)
+            val msg = if (showedBanner) {
+                "已在顶部弹出自定义悬浮打标条"
+            } else {
+                "已发送系统测试悬浮通知（如未弹出请点左侧开启悬浮通知）"
+            }
+            Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        cfgBox.addView(esmActionRow)
         col.addView(cfgCard)
 
         val (profileCard, profileBox) = createCard(ctx, com.google.android.material.R.attr.colorPrimaryContainer)

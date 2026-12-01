@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.provider.Settings
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.inputmethod.InputMethodManager
@@ -127,6 +128,7 @@ class CalibrationTracker {
                     finalizeCurrentSessionLocked(System.currentTimeMillis(), config)
                 }
             }
+            CalibrationFloatingBanner.dismiss(appContext)
         }
         ioScope.cancel()
     }
@@ -171,10 +173,15 @@ class CalibrationTracker {
             val rowId = store.insertSession(session)
             if (rowId > 0L &&
                 config.esmNotifyEnabled &&
-                session.durationSec >= config.esmMinSessionSeconds &&
-                PermissionUtils.isNotificationPermissionGiven(appContext)
+                session.durationSec >= config.esmMinSessionSeconds
             ) {
-                postEsmNotification(appContext, rowId, session)
+                if (config.useFloatingOverlay && Settings.canDrawOverlays(appContext)) {
+                    CalibrationFloatingBanner.show(appContext, rowId, session)
+                } else if (PermissionUtils.isNotificationPermissionGiven(appContext)) {
+                    postEsmNotification(appContext, rowId, session)
+                } else if (Settings.canDrawOverlays(appContext)) {
+                    CalibrationFloatingBanner.show(appContext, rowId, session)
+                }
             }
         }
     }
@@ -194,77 +201,92 @@ class CalibrationTracker {
             ).apply {
                 description = "退出受控应用时弹出快捷选择本次使用分类（L0/L1/L2）"
                 enableVibration(true)
+                lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
             }
             nm.createNotificationChannel(channel)
             return nm
         }
 
-        fun postEsmNotification(context: Context, sessionId: Long, session: CalibrationSession) {
-            val appCtx = context.applicationContext
-            val nm = ensureEsmChannel(appCtx) ?: return
-            val notifId = 4100 + (sessionId % 500).toInt()
-
-            fun buildAction(label: String, title: String, reqOffset: Int): NotificationCompat.Action {
-                val intent = Intent(appCtx, GuardianActionReceiver::class.java).apply {
-                    action = GuardianActionReceiver.ACTION_TAG_CALIBRATION
-                    putExtra(GuardianActionReceiver.EXTRA_SESSION_ID, sessionId)
-                    putExtra(GuardianActionReceiver.EXTRA_ESM_LABEL, label)
-                    putExtra(GuardianActionReceiver.EXTRA_NOTIFICATION_ID, notifId)
-                }
-                val pi = PendingIntent.getBroadcast(
-                    appCtx,
-                    notifId * 10 + reqOffset,
-                    intent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-                return NotificationCompat.Action.Builder(0, title, pi).build()
+        private fun buildTagAction(
+            appCtx: Context,
+            notifId: Int,
+            sessionId: Long,
+            label: String,
+            title: String,
+            reqOffset: Int
+        ): NotificationCompat.Action {
+            val intent = Intent(appCtx, GuardianActionReceiver::class.java).apply {
+                action = GuardianActionReceiver.ACTION_TAG_CALIBRATION
+                putExtra(GuardianActionReceiver.EXTRA_SESSION_ID, sessionId)
+                putExtra(GuardianActionReceiver.EXTRA_ESM_LABEL, label)
+                putExtra(GuardianActionReceiver.EXTRA_NOTIFICATION_ID, notifId)
             }
+            val pi = PendingIntent.getBroadcast(
+                appCtx,
+                notifId * 10 + reqOffset,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            return NotificationCompat.Action.Builder(0, title, pi).build()
+        }
 
-            val durText = CalibrationAnalyzer.formatDurationSec(session.durationSec)
+        private fun notifyCompactEsm(
+            appCtx: Context,
+            notifId: Int,
+            sessionId: Long,
+            title: String,
+            compactText: String
+        ): Boolean {
+            val nm = ensureEsmChannel(appCtx) ?: return false
             val notification = NotificationCompat.Builder(appCtx, CHANNEL_ESM)
                 .setSmallIcon(R.drawable.icon)
-                .setContentTitle("${session.appName} 刚使用 $durText · 这段算哪类？")
-                .setContentText(session.surfaceSummary)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(session.surfaceSummary))
+                .setContentTitle(title)
+                .setContentText(compactText)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_REMINDER)
                 .setDefaults(NotificationCompat.DEFAULT_VIBRATE)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setAutoCancel(true)
-                .addAction(buildAction("L0", "✅ L0 必要", 1))
-                .addAction(buildAction("L1", "☕ L1 休闲", 2))
-                .addAction(buildAction("L2", "🕳️ L2 刷屏", 3))
+                .addAction(buildTagAction(appCtx, notifId, sessionId, "L0", "必要 L0", 1))
+                .addAction(buildTagAction(appCtx, notifId, sessionId, "L1", "休闲 L1", 2))
+                .addAction(buildTagAction(appCtx, notifId, sessionId, "L2", "刷屏 L2", 3))
                 .build()
-
             nm.notify(notifId, notification)
-            Log.d(TAG, "Posted ESM notification id=$notifId sessionId=$sessionId app=${session.appName}")
+            return true
+        }
+
+        fun postEsmNotification(context: Context, sessionId: Long, session: CalibrationSession) {
+            val appCtx = context.applicationContext
+            val notifId = 4100 + (sessionId % 500).toInt()
+            val durText = CalibrationAnalyzer.formatDurationSec(session.durationSec)
+            val compactText = session.surfaceSummary.trim()
+                .let { if (it.length > 26) it.take(25) + "…" else it }
+                .ifBlank { "刚退出，这段算哪类？" }
+            if (notifyCompactEsm(appCtx, notifId, sessionId, "${session.appName} · $durText", compactText)) {
+                Log.d(TAG, "Posted ESM notification id=$notifId sessionId=$sessionId app=${session.appName}")
+            }
+        }
+
+        fun triggerTestEsmPrompt(context: Context): Boolean {
+            val appCtx = context.applicationContext
+            val cfg = CalibrationConfigStore.load(appCtx)
+            if (cfg.useFloatingOverlay && Settings.canDrawOverlays(appCtx)) {
+                CalibrationFloatingBanner.showTest(appCtx)
+                return true
+            }
+            sendTestEsmNotification(appCtx)
+            return false
         }
 
         fun sendTestEsmNotification(context: Context) {
             val appCtx = context.applicationContext
-            val nm = ensureEsmChannel(appCtx) ?: return
-            val notifId = 4099
-            val notification = NotificationCompat.Builder(appCtx, CHANNEL_ESM)
-                .setSmallIcon(R.drawable.icon)
-                .setContentTitle("测试：小红书 刚使用 25秒 · 这段算哪类？")
-                .setContentText("🌊 小红书首页瀑布流 10秒 → 🔍 小红书搜索 15秒")
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
-                .setCategory(NotificationCompat.CATEGORY_REMINDER)
-                .setDefaults(NotificationCompat.DEFAULT_VIBRATE)
-                .setAutoCancel(true)
-                .addAction(0, "✅ L0 必要", PendingIntent.getBroadcast(
-                    appCtx, 40991, Intent(GuardianActionReceiver.ACTION_TAG_CALIBRATION),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                ))
-                .addAction(0, "☕ L1 休闲", PendingIntent.getBroadcast(
-                    appCtx, 40992, Intent(GuardianActionReceiver.ACTION_TAG_CALIBRATION),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                ))
-                .addAction(0, "🕳️ L2 刷屏", PendingIntent.getBroadcast(
-                    appCtx, 40993, Intent(GuardianActionReceiver.ACTION_TAG_CALIBRATION),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                ))
-                .build()
-            nm.notify(notifId, notification)
+            notifyCompactEsm(
+                appCtx = appCtx,
+                notifId = 4099,
+                sessionId = 0L,
+                title = "测试：小红书 · 25秒",
+                compactText = "首页瀑布流 10秒 → 搜索 15秒"
+            )
         }
     }
 }
