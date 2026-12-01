@@ -123,6 +123,33 @@ class AntiUninstallPolicyTest {
     }
 
     @Test
+    fun bouncesOnHyperOs4FlutterLauncherUninstallDialogAndLongPressMenu() {
+        assertTrue(
+            AntiUninstallPolicy.shouldBounce(
+                packageName = AntiUninstallPolicy.PKG_MIUI_HOME,
+                className = "io.flutter.embedding.android.FlutterActivity",
+                isViewClick = false,
+                windowTexts = listOf("卸载“AI Digital Guardian”？", "将清除应用数据", "取消", "卸载"),
+                clickedTexts = emptyList(),
+                appIdentifiers = identifiers,
+                defaultLauncherPackage = AntiUninstallPolicy.PKG_MIUI_HOME
+            )
+        )
+
+        assertTrue(
+            AntiUninstallPolicy.shouldBounce(
+                packageName = AntiUninstallPolicy.PKG_MIUI_HOME,
+                className = "io.flutter.embedding.android.FlutterView",
+                isViewClick = false,
+                windowTexts = listOf("AI Digital Guardian", "应用信息", "卸载"),
+                clickedTexts = emptyList(),
+                appIdentifiers = identifiers,
+                defaultLauncherPackage = AntiUninstallPolicy.PKG_MIUI_HOME
+            )
+        )
+    }
+
+    @Test
     fun doesNotBounceOnNormalHomeScreenOrUnrelatedApps() {
         // Normal home screen showing Guardian icon
         assertFalse(

@@ -28,8 +28,10 @@ import kotlinx.coroutines.launch
 import neth.iecal.curbox.R
 import neth.iecal.curbox.data.models.AntiUninstallConfig
 import neth.iecal.curbox.data.models.AntiUninstallMode
+import neth.iecal.curbox.services.AppBlockerService
 import neth.iecal.curbox.utils.AntiUninstallManager
 import neth.iecal.curbox.utils.DataStoreManager
+import neth.iecal.curbox.utils.PermissionUtils
 import neth.iecal.curbox.utils.ServiceProtectionManager
 import neth.iecal.curbox.utils.ViewUtils
 import java.util.concurrent.TimeUnit
@@ -202,8 +204,17 @@ class AntiUninstallFragment : Fragment() {
         if (completesAt == null) {
             groupProtected.isVisible = true
             groupUnlocking.isVisible = false
-            statusTitle.text = getString(R.string.anti_uninstall_status_on_title)
-            statusBody.text = modeSummary(config)
+            val accEnabled = PermissionUtils.isAccessibilityServiceEnabled(
+                requireContext(),
+                AppBlockerService::class.java
+            )
+            if (!accEnabled) {
+                statusTitle.text = "⚠️ 防卸载未生效（无障碍未开启）"
+                statusBody.text = "设备管理器已激活，但「AI Digital Guardian 拦截守护」无障碍服务未开启。小米 HyperOS 桌面仍可直接卸载，请先返回守卫首页开启无障碍服务并设置电量无限制。"
+            } else {
+                statusTitle.text = getString(R.string.anti_uninstall_status_on_title)
+                statusBody.text = modeSummary(config) + "\n✅ 设备管理器与无障碍守卫均已生效（请同时保持小米电量策略为「无限制」）。"
+            }
         } else {
             groupProtected.isVisible = false
             groupUnlocking.isVisible = true
@@ -250,12 +261,24 @@ class AntiUninstallFragment : Fragment() {
     }
 
     private fun requestAdminThenEnable() {
-        if (AntiUninstallManager.isAdminActive(requireContext())) {
+        val ctx = requireContext()
+        if (!PermissionUtils.isAccessibilityServiceEnabled(ctx, AppBlockerService::class.java)) {
+            MaterialAlertDialogBuilder(ctx)
+                .setTitle("请先开启无障碍守卫服务")
+                .setMessage("小米 HyperOS 下防卸载必须依赖「AI Digital Guardian 拦截守护」无障碍服务实时拦截卸载弹窗与停用界面；仅激活设备管理器无法阻止系统桌面直接卸载。")
+                .setPositiveButton("去开启无障碍") { _, _ ->
+                    PermissionUtils.openAccessibilityServiceScreen(ctx, AppBlockerService::class.java)
+                }
+                .setNegativeButton("取消", null)
+                .show()
+            return
+        }
+        if (AntiUninstallManager.isAdminActive(ctx)) {
             enableProtection()
             return
         }
         val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
-            putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, AntiUninstallManager.adminComponent(requireContext()))
+            putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, AntiUninstallManager.adminComponent(ctx))
             putExtra(
                 DevicePolicyManager.EXTRA_ADD_EXPLANATION,
                 getString(R.string.anti_uninstall_admin_explanation)

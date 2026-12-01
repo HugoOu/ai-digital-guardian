@@ -72,8 +72,18 @@ object AntiUninstallPolicy {
         "所有数据",
         "设备管理",
         "取消激活",
+        "取消",
+        "清除",
+        "确认",
+        "停用",
+        "应用数据",
+        "应用信息",
         "ok",
-        "delete"
+        "delete",
+        "cancel",
+        "clear",
+        "confirm",
+        "app info"
     )
 
     fun isProtectedPackage(
