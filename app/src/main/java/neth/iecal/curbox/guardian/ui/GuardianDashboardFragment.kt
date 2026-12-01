@@ -118,38 +118,6 @@ class GuardianDashboardFragment : Fragment() {
         )
         col.addView(healthCard)
 
-        val (usageCard, usageBox) = createCard(ctx)
-        usageBox.addView(titleText(ctx, "📊 小米屏幕使用时长统计", 16f))
-        usageBox.addView(bodyText(ctx, "为避免与系统统计口径不一致，应用内不再重复计算使用时长，请直接查看小米系统原生「屏幕使用时长」或「健康使用手机」。", 13f).apply {
-            setPadding(0, dp(ctx, 4), 0, dp(ctx, 10))
-        })
-        usageBox.addView(tonalButton(ctx, "打开小米屏幕使用时长统计") {
-            val primary = Intent("miui.action.usagestas.MAIN").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            runCatching { startActivity(primary) }.onFailure {
-                val fallback = Intent("com.xiaomi.misettings.healthy.home").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                runCatching { startActivity(fallback) }.onFailure {
-                    Toast.makeText(ctx, "无法打开小米屏幕使用时长统计", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(ctx, 6) }
-        })
-        usageBox.addView(outlinedButton(ctx, "打开小米「健康使用手机」主页") {
-            val i = Intent("com.xiaomi.misettings.healthy.home").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            runCatching { startActivity(i) }.onFailure {
-                Toast.makeText(ctx, "无法打开小米健康使用手机", Toast.LENGTH_SHORT).show()
-            }
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        })
-        col.addView(usageCard)
-
         return scroll
     }
 

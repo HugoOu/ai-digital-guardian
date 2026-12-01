@@ -1,55 +1,65 @@
 package neth.iecal.curbox.blockers
 
-import android.accessibilityservice.AccessibilityService
 import android.content.ComponentName
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import neth.iecal.curbox.CrashLogger
 import neth.iecal.curbox.R
-import neth.iecal.curbox.blockers.uihider.NodeFinder
 import neth.iecal.curbox.data.models.AntiUninstallConfig
+import neth.iecal.curbox.guardian.enforcement.AntiUninstallPolicy
+import neth.iecal.curbox.guardian.enforcement.GuardianShieldOverlay
 import neth.iecal.curbox.services.AppBlockerService
 import neth.iecal.curbox.services.BaseBlockingService
 import neth.iecal.curbox.utils.AntiUninstallManager
 import neth.iecal.curbox.utils.ServiceProtectionManager
-import java.util.Locale
-
+import neth.iecal.curbox.utils.getDefaultLauncherPackageName
 
 /**
- * Keeps Curbox installed and running by bouncing the user away from the screens that could undo
- * protection while it is locked: the device admin deactivation screen and the accessibility service
- * disable screens. When a timed or cooldown unlock finishes, the admin is removed so the user can
- * leave freely.
+ * Keeps AI Digital Guardian installed and running by bouncing the user away from screens that
+ * would deactivate Device Admin, disable Accessibility, force-stop/clear data, or uninstall the
+ * app on stock AOSP and Xiaomi HyperOS (`com.miui.securitycenter`, `com.miui.packageinstaller`,
+ * `com.miui.home`).
  */
 class AntiUninstallBlocker : BaseBlocker() {
 
     private companion object {
-        // The AOSP activity that activates or deactivates a device admin.
-        const val DEVICE_ADMIN_SCREEN_CLASS = "DeviceAdminAdd"
-        const val SETTINGS_PACKAGE = "com.android.settings"
-        const val ACCESSIBILITY_SHORTCUT_TITLE = "accessibility_shortcut_title"
-        const val SCREEN_SCAN_INTERVAL_MS = 300L
-        val SERVICE_LABELS = listOf("App Blocker")
+        const val SCREEN_SCAN_INTERVAL_MS = 250L
+        const val BOUNCE_DEBOUNCE_MS = 300L
+        const val MAX_COLLECTED_NODES = 150
     }
 
-    @Volatile private var config: AntiUninstallConfig = AntiUninstallConfig()
+    @Volatile
+    private var config: AntiUninstallConfig = AntiUninstallConfig()
     private var lastScreenScan = 0L
+    private var lastBounceUptimeMs = 0L
     private lateinit var service: AppBlockerService
-    private var settingsJob: kotlinx.coroutines.Job? = null
+    private var settingsJob: Job? = null
+    private val handler = Handler(Looper.getMainLooper())
 
-    // Resolving these needs binder calls, so build the label once per blocker instance.
-    private val shortcutTitle by lazy { buildShortcutTitle() }
+    @Volatile
+    private var defaultLauncherPackage: String? = null
 
-    private var foundCount = 0
+    @Volatile
+    private var cachedIdentifiers: Set<String> = setOf(
+        "AI Digital Guardian",
+        "AI Digital Guardian 拦截守护",
+        "Curbox"
+    )
+
     fun setupBlocker(service: BaseBlockingService) {
         if (service !is AppBlockerService) return
         this.service = service
+        defaultLauncherPackage = getDefaultLauncherPackageName(service.packageManager)
+        cachedIdentifiers = buildAppIdentifiers(service)
         settingsJob?.cancel()
         settingsJob = CoroutineScope(Dispatchers.IO).launch {
             service.dataStoreManager.settings.collectLatest { config = it.antiUninstallConfig2 }
@@ -58,6 +68,7 @@ class AntiUninstallBlocker : BaseBlocker() {
 
     fun onDestroy() {
         settingsJob?.cancel()
+        handler.removeCallbacksAndMessages(null)
     }
 
     fun doAntiUninstallCheck(event: AccessibilityEvent?) {
@@ -71,99 +82,134 @@ class AntiUninstallBlocker : BaseBlocker() {
             return
         }
 
-        // isAdminActive is a binder call, so only pay for it on the screens we may bounce from.
-        val onAdminScreen = event.className?.toString()?.contains(DEVICE_ADMIN_SCREEN_CLASS) == true
-        val inSettings = event.packageName?.toString() == SETTINGS_PACKAGE
-        if (!onAdminScreen && !inSettings) return
+        val eventType = event.eventType
+        val pkg = event.packageName?.toString()
+        val cls = event.className?.toString()
+        val onDeviceAdmin = cls?.contains("DeviceAdmin", ignoreCase = true) == true
+        if (!onDeviceAdmin && !AntiUninstallPolicy.isProtectedPackage(pkg, defaultLauncherPackage)) {
+            return
+        }
+
         if (!AntiUninstallManager.isAdminActive(service)) return
 
-        if (onAdminScreen) {
-            bounce()
-            return
+        val isViewClick = eventType == AccessibilityEvent.TYPE_VIEW_CLICKED
+        if (!isViewClick && eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            val now = SystemClock.uptimeMillis()
+            if (now - lastScreenScan < SCREEN_SCAN_INTERVAL_MS) return
+            lastScreenScan = now
         }
 
-        val appNameMatch = service.rootInActiveWindow.findAccessibilityNodeInfosByText(service.getString(R.string.app_name))
-        if(appNameMatch!=null){
-            //Device admin check
-            val admMatch = service.rootInActiveWindow.findAccessibilityNodeInfosByText("device admin app")
-            if(!admMatch.isNullOrEmpty()) bounce()
-        }
+        val clickedTexts = if (isViewClick) collectClickedTexts(event) else emptyList()
+        val windowTexts = collectWindowTexts()
 
-        //Accessibility Service Block
-        val matches = service.rootInActiveWindow.findAccessibilityNodeInfosByText(shortcutTitle)
-        if(!matches.isNullOrEmpty()){
-            bounce()
-            return
-        }
-
-
-
-        // Bounce the moment the user taps Curbox's row in accessibility settings.
-        if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED && clickHitsOurService(event.source)) {
-            bounce()
-            return
-        }
-
-        val now = SystemClock.uptimeMillis()
-        if (now - lastScreenScan < SCREEN_SCAN_INTERVAL_MS) return
-        lastScreenScan = now
-
-        val root = service.rootInActiveWindow ?: return
-        val nodes = root.findAccessibilityNodeInfosByText(
-            service.getString(R.string.accessibility_permission_app_blocker)
-        )
-        if (!nodes.isNullOrEmpty()) {
-            nodes.forEach { NodeFinder.recycle(it) }
+        if (AntiUninstallPolicy.shouldBounce(
+                packageName = pkg,
+                className = cls,
+                isViewClick = isViewClick,
+                windowTexts = windowTexts,
+                clickedTexts = clickedTexts,
+                appIdentifiers = cachedIdentifiers,
+                defaultLauncherPackage = defaultLauncherPackage
+            )
+        ) {
             bounce()
         }
     }
 
     private fun bounce() {
-        service.pressBack()
+        val now = SystemClock.uptimeMillis()
+        if (now - lastBounceUptimeMs < BOUNCE_DEBOUNCE_MS) return
+        lastBounceUptimeMs = now
+
+        GuardianShieldOverlay.show(
+            service,
+            "AI Digital Guardian",
+            title = "🛡️ 防卸载保护生效中",
+            subtitlePrefix = "已阻止关闭权限或卸载"
+        )
         service.pressHome()
+        handler.postDelayed({
+            if (config.isEnabled) {
+                service.pressHome()
+            }
+        }, 180L)
     }
 
-    /** True if the clicked node, or anything under it, is one of Curbox's accessibility services. */
-    private fun clickHitsOurService(source: AccessibilityNodeInfo?): Boolean {
-        source ?: return false
+    private fun collectClickedTexts(event: AccessibilityEvent): List<String> {
+        val texts = mutableListOf<String>()
+        event.contentDescription?.toString()?.takeIf { it.isNotBlank() }?.let { texts.add(it) }
+        event.text.forEach { cs ->
+            cs?.toString()?.takeIf { it.isNotBlank() }?.let { texts.add(it) }
+        }
+        val source = runCatching { event.source }.getOrNull() ?: return texts
         try {
-            return SERVICE_LABELS.any { label ->
-                val matches = source.findAccessibilityNodeInfosByText(label)
-                val found = !matches.isNullOrEmpty()
-                matches?.forEach { NodeFinder.recycle(it) }
-                found
-            }
-        } finally {
-            NodeFinder.recycle(source)
-        }
-    }
-    /**
-     * The title Settings shows for the accessibility shortcut. The format string lives in the
-     * Settings app, so read it from there to match the device language and Android version.
-     */
-    private fun buildShortcutTitle(): String {
-        val serviceLabel = accessibilityServiceLabel()
-        val settingsResources = try {
-            service.packageManager.getResourcesForApplication(SETTINGS_PACKAGE)
+            collectNodeTextsBounded(source, maxNodes = 25, out = texts, recycleRoot = true)
         } catch (_: Exception) {
-            null
+            recycleSafely(source)
         }
-        val titleId = settingsResources?.getIdentifier(
-            ACCESSIBILITY_SHORTCUT_TITLE,
-            "string",
-            SETTINGS_PACKAGE
-        ) ?: 0
-        if (settingsResources != null && titleId != 0) {
-            try {
-                return settingsResources.getString(titleId, serviceLabel)
-            } catch (_: Exception) {
-            }
-        }
-        // Fallback for a Settings build that does not expose the string.
-        return "$serviceLabel shortcut"
+        return texts
     }
 
-    /** The label Settings lists our accessibility service under. */
+    private fun collectWindowTexts(): List<String> {
+        val root = runCatching { service.rootInActiveWindow }.getOrNull() ?: return emptyList()
+        val texts = mutableListOf<String>()
+        collectNodeTextsBounded(root, maxNodes = MAX_COLLECTED_NODES, out = texts, recycleRoot = true)
+        return texts
+    }
+
+    private fun collectNodeTextsBounded(
+        root: AccessibilityNodeInfo,
+        maxNodes: Int,
+        out: MutableList<String>,
+        recycleRoot: Boolean
+    ) {
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.addLast(root)
+        var visited = 0
+        while (stack.isNotEmpty() && visited < maxNodes) {
+            val node = stack.removeLast()
+            visited++
+            val shouldRecycle = node !== root || recycleRoot
+            try {
+                node.text?.toString()?.takeIf { it.isNotBlank() }?.let { out.add(it) }
+                node.contentDescription?.toString()?.takeIf { it.isNotBlank() }?.let { out.add(it) }
+                val count = node.childCount
+                for (i in 0 until count) {
+                    if (visited + stack.size >= maxNodes) break
+                    node.getChild(i)?.let { child -> stack.addLast(child) }
+                }
+            } finally {
+                if (shouldRecycle) {
+                    recycleSafely(node)
+                }
+            }
+        }
+        while (stack.isNotEmpty()) {
+            val leftover = stack.removeLast()
+            if (leftover !== root || recycleRoot) {
+                recycleSafely(leftover)
+            }
+        }
+    }
+
+    private fun recycleSafely(node: AccessibilityNodeInfo?) {
+        if (node == null) return
+        @Suppress("DEPRECATION")
+        runCatching { node.recycle() }
+    }
+
+    private fun buildAppIdentifiers(service: AppBlockerService): Set<String> {
+        val ids = linkedSetOf(
+            "AI Digital Guardian",
+            "AI Digital Guardian 拦截守护",
+            "Curbox",
+            service.packageName,
+            accessibilityServiceLabel()
+        )
+        runCatching { service.getString(R.string.app_name) }.getOrNull()?.let { ids.add(it) }
+        return ids.filter { it.isNotBlank() }.toSet()
+    }
+
     private fun accessibilityServiceLabel(): String {
         return try {
             val component = ComponentName(service, AppBlockerService::class.java)
@@ -171,27 +217,7 @@ class AntiUninstallBlocker : BaseBlocker() {
                 .loadLabel(service.packageManager)
                 .toString()
         } catch (_: Exception) {
-            // The label declared on AppBlockerService in the manifest.
-            "Curbox App Blocker"
-        }
-    }
-
-    private fun traverseNodesForKeywords(node: AccessibilityNodeInfo?) {
-        if (node == null) {
-            return
-        }
-
-        if (node.getClassName() != null && node.getClassName() == "android.widget.TextView") {
-            val nodeText = node.text.toString() + node.contentDescription.toString()
-            val textContent = nodeText.toString().lowercase(Locale.getDefault())
-            if(textContent.contains("curbox")){
-                foundCount++
-            }
-        }
-
-        for (i in 0..<node.getChildCount()) {
-            val childNode = node.getChild(i)
-            traverseNodesForKeywords(childNode)
+            "AI Digital Guardian 拦截守护"
         }
     }
 
