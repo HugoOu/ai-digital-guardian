@@ -11,6 +11,7 @@ import com.google.gson.JsonParser
 import neth.iecal.curbox.R
 import neth.iecal.curbox.guardian.audit.GuardianEvent
 import neth.iecal.curbox.guardian.audit.GuardianEventStore
+import neth.iecal.curbox.guardian.calibration.CalibrationConfigStore
 import neth.iecal.curbox.guardian.llm.ParsedIntent
 import neth.iecal.curbox.guardian.policy.AppPolicyRule
 import neth.iecal.curbox.guardian.policy.ConstitutionRepository
@@ -96,6 +97,9 @@ object GuardianEnforcementBridge {
         packageName: String,
         nowMs: Long = System.currentTimeMillis()
     ): InterceptDecision {
+        if (CalibrationConfigStore.isObserveOnlyMode(context)) {
+            return InterceptDecision.Allow
+        }
         val constitution = getActiveConstitution(context, nowMs)
         if (!policyEngine.shouldGuardNow(packageName, constitution, nowMs)) {
             return InterceptDecision.Allow
@@ -286,7 +290,7 @@ object GuardianEnforcementBridge {
         runCatching { nm.notify(notificationId, notif) }
     }
 
-    private fun broadcastRefresh(context: Context) {
+    fun broadcastRefresh(context: Context) {
         val intent = Intent(ACTION_GUARDIAN_REFRESH).apply {
             setPackage(context.packageName)
         }

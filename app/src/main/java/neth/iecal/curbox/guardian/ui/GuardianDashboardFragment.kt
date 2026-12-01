@@ -15,6 +15,8 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.fragment.app.Fragment
 import neth.iecal.curbox.guardian.audit.GuardianEventStore
+import neth.iecal.curbox.guardian.calibration.CalibrationConfigStore
+import neth.iecal.curbox.guardian.calibration.CalibrationStore
 import neth.iecal.curbox.guardian.enforcement.GuardianEnforcementBridge
 import neth.iecal.curbox.guardian.policy.DigitalConstitution
 import neth.iecal.curbox.guardian.policy.PolicyEngine
@@ -23,13 +25,16 @@ import neth.iecal.curbox.guardian.ui.GuardianUiHelpers.createCard
 import neth.iecal.curbox.guardian.ui.GuardianUiHelpers.createScrollRoot
 import neth.iecal.curbox.guardian.ui.GuardianUiHelpers.dp
 import neth.iecal.curbox.guardian.ui.GuardianUiHelpers.outlinedButton
+import neth.iecal.curbox.guardian.ui.GuardianUiHelpers.primaryButton
 import neth.iecal.curbox.guardian.ui.GuardianUiHelpers.titleText
 import neth.iecal.curbox.guardian.ui.GuardianUiHelpers.tonalButton
+import neth.iecal.curbox.ui.activity.FragmentActivity
 
 class GuardianDashboardFragment : Fragment() {
 
     private lateinit var heroTitle: TextView
     private lateinit var heroSummary: TextView
+    private lateinit var calibrationSummaryText: TextView
     private lateinit var activeGrantsContainer: LinearLayout
     private lateinit var preLaunchContainer: LinearLayout
     private lateinit var healthItemsContainer: LinearLayout
@@ -68,6 +73,27 @@ class GuardianDashboardFragment : Fragment() {
         }
         grantsBox.addView(activeGrantsContainer)
         col.addView(grantsCard)
+
+        val (calCard, calBox) = createCard(ctx)
+        calBox.addView(titleText(ctx, "🧪 个人习惯标定（新用户首步推荐）", 16f))
+        calibrationSummaryText = bodyText(ctx, "正在读取标定轨迹统计…", 13f).apply {
+            setPadding(0, dp(ctx, 4), 0, dp(ctx, 10))
+        }
+        calBox.addView(calibrationSummaryText)
+        calBox.addView(
+            primaryButton(ctx, "进入习惯标定与 Activity 轨迹") {
+                val intent = Intent(ctx, FragmentActivity::class.java).apply {
+                    putExtra("fragment", GuardianCalibrationFragment.FRAGMENT_ID)
+                }
+                startActivity(intent)
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            }
+        )
+        col.addView(calCard)
 
         val (routeCard, routeBox) = createCard(ctx)
         routeBox.addView(titleText(ctx, "先声明目的再打开（推荐）", 16f))
@@ -149,6 +175,13 @@ class GuardianDashboardFragment : Fragment() {
         val sleepLabel = if (inSleep) "🌙 当前处于睡眠保护期" else "☀️ 日间守护模式"
         heroSummary.text = "$sleepLabel（睡眠时段 ${constitution.sleepProtection.formatWindow()}）\n" +
             "今日放行：$todayGranted 次 · 今日拒绝：$todayDenied 次 · 纳管应用：${constitution.appRules.size} 款"
+
+        val calCfg = CalibrationConfigStore.load(ctx)
+        val (calTotal, calLabeled) = CalibrationStore(ctx).countStats()
+        val modeDesc = if (calCfg.observeOnlyMode) "观察标定模式（暂不强制拦截）" else if (calCfg.enabled) "守卫 + 自动采集轨迹中" else "已暂停采集"
+        calibrationSummaryText.text = "当前模式：$modeDesc\n" +
+            "已采集页面轨迹：$calTotal 条 · 已完成 1 秒打标：$calLabeled 条\n" +
+            "用真实页面轨迹 + L0/L1/L2 轻标注标定你的合理休闲边界，无需 24 小时录屏。"
 
         renderActiveGrants()
         renderPreLaunchButtons(constitution)

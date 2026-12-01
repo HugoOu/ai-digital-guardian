@@ -6,6 +6,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import neth.iecal.curbox.R
+import neth.iecal.curbox.guardian.ui.GuardianCalibrationFragment
 import neth.iecal.curbox.guardian.ui.GuardianDashboardFragment
 import neth.iecal.curbox.guardian.ui.GuardianFocusFragment
 import neth.iecal.curbox.guardian.ui.GuardianPolicyFragment
@@ -121,6 +122,7 @@ class FragmentActivity : AppCompatActivity() {
             AntiUninstallFragment.FRAGMENT_ID,
             ServiceProtectionFragment.FRAGMENT_ID,
             SettingsChangeDelayFragment.FRAGMENT_ID,
+            GuardianCalibrationFragment.FRAGMENT_ID,
             CreateKeywordGroupFragment.FRAGMENT_ID -> {
                 // Hide bottom nav for these standalone fragments
                 bottomNav.visibility = android.view.View.GONE
@@ -151,6 +153,7 @@ class FragmentActivity : AppCompatActivity() {
                     AntiUninstallFragment.FRAGMENT_ID -> AntiUninstallFragment()
                     ServiceProtectionFragment.FRAGMENT_ID -> ServiceProtectionFragment()
                     SettingsChangeDelayFragment.FRAGMENT_ID -> SettingsChangeDelayFragment()
+                    GuardianCalibrationFragment.FRAGMENT_ID -> GuardianCalibrationFragment()
                     else -> AccessibilityGuide()
                 }
                 fragment.arguments = intent.extras

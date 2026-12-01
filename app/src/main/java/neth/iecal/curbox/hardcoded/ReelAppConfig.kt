@@ -115,7 +115,41 @@ class ReelAppConfig {
             return "$REEL_POSITION_MARKER" + str(row) + "\n" + author + "\n" + text
         """.trimIndent()
 
+        private fun domesticVerticalFeedScript() = """
+            ${isOnScreenFunction()}
+
+            viewer = find(class="androidx.viewpager2.widget.ViewPager2")
+            if not isOnScreen(viewer) {
+                viewer = find(class="androidx.viewpager.widget.ViewPager")
+            }
+            if not isOnScreen(viewer) { return null }
+            if viewer.w < screen.width * 0.9 or viewer.h < screen.height * 0.72 {
+                return null
+            }
+
+            editor = find(class="android.widget.EditText")
+            if isOnScreen(editor) {
+                return null
+            }
+
+            text = viewer.subtreeText(12, 4000)
+            if text == null { return "" }
+            return text
+        """.trimIndent()
+
+        private fun domesticFeedData() = ReelAppData(
+            scriptSource = domesticVerticalFeedScript(),
+            eventType = AccessibilityEvent.TYPE_VIEW_SCROLLED or
+                AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+        )
+
         val reelData: Map<String, ReelAppData> = mapOf(
+            // Domestic Chinese full-screen vertical video feeds
+            "com.ss.android.ugc.aweme" to domesticFeedData(),
+            "com.xingin.xhs" to domesticFeedData(),
+            "tv.danmaku.bili" to domesticFeedData(),
+            "com.zhihu.android" to domesticFeedData(),
+
             INSTAGRAM_PACKAGE to instagramData(INSTAGRAM_PACKAGE),
             "com.myinsta.android" to instagramData("com.myinsta.android"),
 

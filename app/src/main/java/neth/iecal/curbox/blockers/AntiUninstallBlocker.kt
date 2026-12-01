@@ -34,7 +34,7 @@ class AntiUninstallBlocker : BaseBlocker() {
     private companion object {
         const val SCREEN_SCAN_INTERVAL_MS = 250L
         const val BOUNCE_DEBOUNCE_MS = 300L
-        const val MAX_COLLECTED_NODES = 150
+        const val MAX_COLLECTED_NODES = 350
     }
 
     @Volatile

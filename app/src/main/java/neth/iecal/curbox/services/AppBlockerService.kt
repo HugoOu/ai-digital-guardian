@@ -31,6 +31,7 @@ import neth.iecal.curbox.blockers.ReelBlocker
 import neth.iecal.curbox.blockers.ReelScriptRunner
 import neth.iecal.curbox.blockers.uihider.NodePicker
 import neth.iecal.curbox.blockers.uihider.UiHider
+import neth.iecal.curbox.guardian.calibration.CalibrationTracker
 import neth.iecal.curbox.trackers.AppUsageTracker
 import neth.iecal.curbox.trackers.ReelsCountTracker
 import neth.iecal.curbox.trackers.ReelUsageTracker
@@ -62,6 +63,7 @@ class AppBlockerService : BaseBlockingService() {
     private val sipStretch = SipStretch()
     private val websiteUsageTracker = WebsiteUsageTracker()
     private val appUsageTracker = AppUsageTracker()
+    private val calibrationTracker = CalibrationTracker()
 
     // Keeps companion apps such as Curbox Sync alive without their own foreground service.
     private val companionHost by lazy { neth.iecal.curbox.api.CompanionHost.Binder(this) }
@@ -111,6 +113,7 @@ class AppBlockerService : BaseBlockingService() {
             if (BuildConfig.SUPPORTS_ANTI_UNINSTALL) {
                 antiUninstallBlocker.doAntiUninstallCheck(event)
             }
+            calibrationTracker.onAccessibilityEvent(event)
             appBlocker.doAppBlockerCheck(event)
             grayScaleFilter.doGrayscaleCheck(event)
             sipStretch.onEvent(event)
@@ -201,6 +204,7 @@ class AppBlockerService : BaseBlockingService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         appBlocker.setupAppBlocker(this)
+        calibrationTracker.setup(this)
         autoDnd.setup(this)
         reelBlocker.setupBlocker(this)
         reelScriptRunner.setup(this)
@@ -259,6 +263,7 @@ class AppBlockerService : BaseBlockingService() {
 
         cleanupFeature("auto DND") { autoDnd.stop() }
         cleanupFeature("reel blocker") { reelBlocker.removeReceivers() }
+        cleanupFeature("calibration tracker") { calibrationTracker.onDestroy() }
         cleanupFeature("app blocker") { appBlocker.onDestroy() }
         cleanupFeature("keyword blocker") { keywordBlocker.removeReceivers() }
         cleanupFeature("grayscale") { grayScaleFilter.unregisterReceivers() }
