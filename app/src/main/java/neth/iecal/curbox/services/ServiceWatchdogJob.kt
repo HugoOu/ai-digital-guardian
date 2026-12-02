@@ -11,6 +11,8 @@ import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
+import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CoroutineScope
@@ -40,15 +42,13 @@ class ServiceWatchdogJob : JobService() {
         scope.launch {
             try {
                 val config = DataStoreManager(applicationContext).settings.first().serviceProtectionConfig
-                if (config.isEnabled) {
-                    if (config.selfHealWithShizuku && ServiceProtectionManager.canSelfHeal()) {
-                        ServiceProtectionManager.healNow(applicationContext)
-                    } else if (!ServiceProtectionManager.isAppBlockerEnabled(applicationContext)) {
-                        postServicesDownNotification(applicationContext)
-                    } else {
-                        // Service is healthy again, take the reminder down and reset the cooldown.
-                        clearServicesDownNotification(applicationContext)
-                    }
+                if (config.selfHealWithShizuku && ServiceProtectionManager.canSelfHeal()) {
+                    ServiceProtectionManager.healNow(applicationContext)
+                } else if (!ServiceProtectionManager.isAppBlockerRunning(applicationContext)) {
+                    postServicesDownNotification(applicationContext)
+                } else {
+                    // Service is healthy again, take the reminder down and reset the cooldown.
+                    clearServicesDownNotification(applicationContext)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "watchdog run failed", e)
@@ -67,10 +67,10 @@ class ServiceWatchdogJob : JobService() {
         private const val CHANNEL_ID = "service_protection_channel"
         private const val NOTIFICATION_ID = 7712
 
-        // Stops the reminder from buzzing every watchdog run. We nudge at most once every few hours.
+        // Stops the reminder from buzzing every watchdog run.
         private const val PREFS = "AppPreferences"
         private const val KEY_LAST_NOTIFIED = "service_protection_last_notified"
-        private val NOTIFY_COOLDOWN_MS = TimeUnit.HOURS.toMillis(6)
+        private val NOTIFY_COOLDOWN_MS = TimeUnit.MINUTES.toMillis(30)
 
         /** Schedules the periodic watchdog. Safe to call repeatedly, it just refreshes the schedule. */
         fun schedule(context: Context) {
@@ -105,8 +105,12 @@ class ServiceWatchdogJob : JobService() {
                 )
                 nm.createNotificationChannel(channel)
 
-                val openIntent = Intent(context, FragmentActivity::class.java).apply {
-                    putExtra("fragment", ServiceProtectionFragment.FRAGMENT_ID)
+                val componentName = ComponentName(context, AppBlockerService::class.java)
+                val openIntent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                    putExtra(":settings:fragment_args_key", componentName.flattenToString())
+                    putExtra(":settings:show_fragment_args", Bundle().apply {
+                        putString(":settings:fragment_args_key", componentName.flattenToString())
+                    })
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 }
                 val pending = PendingIntent.getActivity(
@@ -115,8 +119,8 @@ class ServiceWatchdogJob : JobService() {
                 )
 
                 val notification: Notification = NotificationCompat.Builder(context, CHANNEL_ID)
-                    .setContentTitle(context.getString(R.string.service_protection_down_title))
-                    .setContentText(context.getString(R.string.service_protection_down_text))
+                    .setContentTitle("⚠️ Guardian 无障碍服务已断开")
+                    .setContentText("系统后台清理了守卫服务，标定与拦截已暂停。点击前往关闭再重开无障碍。")
                     .setSmallIcon(R.drawable.icon)
                     .setContentIntent(pending)
                     .setAutoCancel(true)

@@ -11,7 +11,6 @@ import com.google.gson.JsonParser
 import neth.iecal.curbox.R
 import neth.iecal.curbox.guardian.audit.GuardianEvent
 import neth.iecal.curbox.guardian.audit.GuardianEventStore
-import neth.iecal.curbox.guardian.calibration.CalibrationConfigStore
 import neth.iecal.curbox.guardian.llm.ParsedIntent
 import neth.iecal.curbox.guardian.policy.AppPolicyRule
 import neth.iecal.curbox.guardian.policy.ConstitutionRepository
@@ -92,14 +91,21 @@ object GuardianEnforcementBridge {
         }
     }
 
+    internal fun evaluateCalibrationBypass(
+        constitution: DigitalConstitution,
+        insideSleep: Boolean,
+        nowMs: Long
+    ): Boolean {
+        if (!constitution.calibrationPeriod.isActiveAt(nowMs)) return false
+        if (insideSleep && constitution.calibrationPeriod.enforceSleepProtection) return false
+        return true
+    }
+
     fun shouldIntercept(
         context: Context,
         packageName: String,
         nowMs: Long = System.currentTimeMillis()
     ): InterceptDecision {
-        if (CalibrationConfigStore.isObserveOnlyMode(context)) {
-            return InterceptDecision.Allow
-        }
         val constitution = getActiveConstitution(context, nowMs)
         if (!policyEngine.shouldGuardNow(packageName, constitution, nowMs)) {
             return InterceptDecision.Allow
@@ -107,6 +113,10 @@ object GuardianEnforcementBridge {
 
         val rule = constitution.appRules[packageName] ?: return InterceptDecision.Allow
         val insideSleep = policyEngine.isInsideSleepWindow(constitution.sleepProtection, nowMs)
+
+        if (evaluateCalibrationBypass(constitution, insideSleep, nowMs)) {
+            return InterceptDecision.Allow
+        }
 
         // Sleep hard lock immediately invalidates any daytime temporary grant.
         if (insideSleep && !constitution.sleepProtection.allowTempUnlock) {

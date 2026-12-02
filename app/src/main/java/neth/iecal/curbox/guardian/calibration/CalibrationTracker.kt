@@ -32,7 +32,7 @@ class CalibrationTracker {
     private val sessionLock = Any()
     private lateinit var appContext: Context
     private lateinit var store: CalibrationStore
-    private val ignoredPackages = mutableSetOf("com.android.systemui")
+    private val ignoredPackages = DEFAULT_IGNORED_PACKAGES.toMutableSet()
 
     private var activePackage: String? = null
     private var activeAppName: String = ""
@@ -44,7 +44,7 @@ class CalibrationTracker {
     fun setup(context: Context) {
         appContext = context.applicationContext
         store = CalibrationStore(appContext)
-        ignoredPackages.add("com.android.systemui")
+        ignoredPackages.addAll(DEFAULT_IGNORED_PACKAGES)
         (appContext.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
             ?.enabledInputMethodList
             ?.forEach { info ->
@@ -76,6 +76,9 @@ class CalibrationTracker {
 
         synchronized(sessionLock) {
             if (rule == null) {
+                if (shouldIgnoreNonTrackedWindow(pkg, cls, event.isFullScreen, ignoredPackages)) {
+                    return
+                }
                 if (activePackage != null) {
                     finalizeCurrentSessionLocked(now, config)
                 }
@@ -110,7 +113,7 @@ class CalibrationTracker {
      */
     fun onForegroundPackageHint(packageName: String?) {
         if (!this::appContext.isInitialized || packageName.isNullOrBlank()) return
-        if (packageName in ignoredPackages) return
+        if (isSystemUiOrIgnoredPackage(packageName, ignoredPackages)) return
         val config = CalibrationConfigStore.load(appContext)
         synchronized(sessionLock) {
             val current = activePackage ?: return
@@ -190,6 +193,53 @@ class CalibrationTracker {
         private const val TAG = "CalibrationTracker"
         private const val MIN_RECORD_SEC = 5
         const val CHANNEL_ESM = "guardian_calibration_esm_v2"
+
+        internal val DEFAULT_IGNORED_PACKAGES = setOf(
+            "com.android.systemui",
+            "miui.systemui.plugin",
+            "android",
+            "com.miui.notification",
+            "com.miui.freeform",
+            "com.xiaomi.xmsf",
+            "com.lbe.security.miui",
+            "com.miui.audiomonitor",
+            "com.xiaomi.mi_connect_service"
+        )
+
+        private fun isSystemUiOrIgnoredPackage(packageName: String, ignoredPackages: Set<String>): Boolean {
+            return packageName in ignoredPackages ||
+                packageName.startsWith("miui.systemui") ||
+                packageName.startsWith("com.miui.systemui") ||
+                packageName.startsWith("com.android.systemui")
+        }
+
+        internal fun shouldIgnoreNonTrackedWindow(
+            packageName: String,
+            className: String,
+            isFullScreen: Boolean,
+            ignoredPackages: Set<String> = DEFAULT_IGNORED_PACKAGES
+        ): Boolean {
+            if (packageName.isBlank()) return true
+            if (isSystemUiOrIgnoredPackage(packageName, ignoredPackages)) return true
+            val clsLower = className.lowercase()
+            if (clsLower.contains("volume") ||
+                clsLower.contains("toast") ||
+                clsLower.contains("snackbar") ||
+                clsLower.contains("popupwindow") ||
+                clsLower.contains("inputmethod") ||
+                clsLower.contains("statusbar") ||
+                clsLower.contains("status_bar") ||
+                clsLower.contains("floating")
+            ) {
+                return true
+            }
+            // Non-fullscreen overlays (volume panels, floating banners, permission popups) must not
+            // finalize an active app session; real app switches are fullscreen or Activity/Launcher transitions.
+            if (!isFullScreen && !clsLower.contains("activity") && !clsLower.contains("launcher")) {
+                return true
+            }
+            return false
+        }
 
         fun ensureEsmChannel(context: Context): NotificationManager? {
             val nm = context.applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager

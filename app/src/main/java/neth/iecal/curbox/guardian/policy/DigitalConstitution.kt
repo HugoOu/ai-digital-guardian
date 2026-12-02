@@ -28,6 +28,28 @@ data class SleepProtectionRule(
     fun formatWindow(): String = "%02d:%02d - %02d:%02d".format(startHour, startMinute, endHour, endMinute)
 }
 
+data class CalibrationPeriodRule(
+    val enabled: Boolean = false,
+    val durationDays: Int = 3,
+    val startedAtMs: Long = 0L,
+    val endsAtMs: Long = 0L,
+    val enforceSleepProtection: Boolean = true,
+    val setupLocked: Boolean = false
+) {
+    fun isActiveAt(nowMs: Long): Boolean =
+        enabled && endsAtMs > startedAtMs && nowMs in startedAtMs until endsAtMs
+
+    fun remainingDaysRoundedUp(nowMs: Long): Int {
+        if (!isActiveAt(nowMs)) return 0
+        return (((endsAtMs - nowMs) + 86_400_000L - 1L) / 86_400_000L).toInt().coerceAtLeast(1)
+    }
+
+    fun isValid(): Boolean {
+        if (!enabled) return true
+        return durationDays in 1..30 && startedAtMs > 0L && endsAtMs > startedAtMs
+    }
+}
+
 data class AppPolicyRule(
     val packageName: String,
     val appName: String,
@@ -66,12 +88,14 @@ data class DigitalConstitution(
     val sleepProtection: SleepProtectionRule = SleepProtectionRule(),
     val appRules: Map<String, AppPolicyRule> = defaultAppRules(),
     val ruleChangeCooldownHours: Int = 24,
-    val failClosedOnLlmError: Boolean = true
+    val failClosedOnLlmError: Boolean = true,
+    val calibrationPeriod: CalibrationPeriodRule = CalibrationPeriodRule()
 ) {
     fun isValid(): Boolean {
         if (version < 1) return false
         if (!sleepProtection.isValid()) return false
         if (ruleChangeCooldownHours < 1) return false
+        if (!calibrationPeriod.isValid()) return false
         if (appRules.isEmpty()) return false
         return appRules.all { (pkg, rule) -> pkg == rule.packageName && rule.isValid() }
     }
@@ -88,6 +112,16 @@ data class DigitalConstitution(
             addProperty("allow_temp_unlock", sleepProtection.allowTempUnlock)
         }
         root.add("sleep_protection", spObj)
+
+        val calObj = JsonObject().apply {
+            addProperty("enabled", calibrationPeriod.enabled)
+            addProperty("duration_days", calibrationPeriod.durationDays)
+            addProperty("started_at_ms", calibrationPeriod.startedAtMs)
+            addProperty("ends_at_ms", calibrationPeriod.endsAtMs)
+            addProperty("enforce_sleep_protection", calibrationPeriod.enforceSleepProtection)
+            addProperty("setup_locked", calibrationPeriod.setupLocked)
+        }
+        root.add("calibration_period", calObj)
 
         val appsObj = JsonObject()
         appRules.values.sortedBy { it.packageName }.forEach { rule ->
@@ -191,7 +225,8 @@ data class DigitalConstitution(
                 )
             },
             ruleChangeCooldownHours = 24,
-            failClosedOnLlmError = true
+            failClosedOnLlmError = true,
+            calibrationPeriod = CalibrationPeriodRule(enabled = false, enforceSleepProtection = true, setupLocked = true)
         )
 
         fun fromJson(raw: String): DigitalConstitution {
@@ -262,12 +297,24 @@ data class DigitalConstitution(
 
             require(appsMap.isNotEmpty()) { "Constitution must contain at least one app rule" }
 
+            val calPeriod = obj.getAsJsonObject("calibration_period")?.let { calEl ->
+                CalibrationPeriodRule(
+                    enabled = calEl.get("enabled")?.asBoolean ?: false,
+                    durationDays = calEl.get("duration_days")?.asInt ?: 3,
+                    startedAtMs = calEl.get("started_at_ms")?.asLong ?: 0L,
+                    endsAtMs = calEl.get("ends_at_ms")?.asLong ?: 0L,
+                    enforceSleepProtection = calEl.get("enforce_sleep_protection")?.asBoolean ?: true,
+                    setupLocked = calEl.get("setup_locked")?.asBoolean ?: false
+                )
+            } ?: CalibrationPeriodRule()
+
             val parsed = DigitalConstitution(
                 version = CURRENT_VERSION,
                 sleepProtection = sleepRule,
                 appRules = appsMap,
                 ruleChangeCooldownHours = ruleChangeCooldown,
-                failClosedOnLlmError = failClosed
+                failClosedOnLlmError = failClosed,
+                calibrationPeriod = calPeriod
             )
             require(parsed.isValid()) { "Constitution validation failed" }
             return parsed

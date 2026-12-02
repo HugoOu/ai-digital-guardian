@@ -5,9 +5,11 @@ import neth.iecal.curbox.guardian.calibration.AppSurfaceType
 import neth.iecal.curbox.guardian.calibration.CalibrationAnalyzer
 import neth.iecal.curbox.guardian.calibration.CalibrationSession
 import neth.iecal.curbox.guardian.calibration.CalibrationStore
+import neth.iecal.curbox.guardian.calibration.CalibrationTracker
 import neth.iecal.curbox.guardian.calibration.ChineseFeedSurfaceClassifier
 import neth.iecal.curbox.guardian.policy.DigitalConstitution
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -177,5 +179,58 @@ class CalibrationFeatureTest {
         assertEquals(30, s.toolSec)
         assertEquals(25, s.detailSec)
         assertEquals(20, s.feedSec)
+    }
+
+    @Test
+    fun ignoresVolumeAndHyperOsOverlayWindowsButDetectsRealAppExit() {
+        assertTrue(
+            CalibrationTracker.shouldIgnoreNonTrackedWindow(
+                packageName = "miui.systemui.plugin",
+                className = "miui.systemui.volume.VolumeDialogImpl",
+                isFullScreen = false
+            )
+        )
+        assertTrue(
+            CalibrationTracker.shouldIgnoreNonTrackedWindow(
+                packageName = "com.android.systemui",
+                className = "com.android.systemui.volume.VolumeDialogImpl",
+                isFullScreen = false
+            )
+        )
+        assertTrue(
+            CalibrationTracker.shouldIgnoreNonTrackedWindow(
+                packageName = "android",
+                className = "com.android.server.policy.VolumeDialogImpl",
+                isFullScreen = false
+            )
+        )
+        assertTrue(
+            CalibrationTracker.shouldIgnoreNonTrackedWindow(
+                packageName = "com.miui.securitycenter",
+                className = "android.widget.PopupWindow",
+                isFullScreen = false
+            )
+        )
+        assertTrue(
+            CalibrationTracker.shouldIgnoreNonTrackedWindow(
+                packageName = "com.guardian.app",
+                className = "android.widget.Toast",
+                isFullScreen = false
+            )
+        )
+        assertFalse(
+            CalibrationTracker.shouldIgnoreNonTrackedWindow(
+                packageName = "com.miui.home",
+                className = "com.miui.home.launcher.Launcher",
+                isFullScreen = true
+            )
+        )
+        assertFalse(
+            CalibrationTracker.shouldIgnoreNonTrackedWindow(
+                packageName = "com.tencent.mm",
+                className = "com.tencent.mm.ui.LauncherUI",
+                isFullScreen = true
+            )
+        )
     }
 }

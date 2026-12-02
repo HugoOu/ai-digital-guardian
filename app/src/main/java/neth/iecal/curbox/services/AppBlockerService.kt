@@ -202,6 +202,7 @@ class AppBlockerService : BaseBlockingService() {
 
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
     override fun onServiceConnected() {
+        isServiceConnected = true
         super.onServiceConnected()
         appBlocker.onObservedForegroundPackage = { pkg ->
             calibrationTracker.onForegroundPackageHint(pkg)
@@ -255,7 +256,13 @@ class AppBlockerService : BaseBlockingService() {
         companionHost.start()
     }
 
+    override fun onUnbind(intent: Intent?): Boolean {
+        isServiceConnected = false
+        return super.onUnbind(intent)
+    }
+
     override fun onDestroy() {
+        isServiceConnected = false
         super.onDestroy()
         cleanupFeature("companions") { companionHost.stop() }
         cleanupFeature("new app auto-add") { newAppAutoAdder.stop() }
@@ -279,6 +286,11 @@ class AppBlockerService : BaseBlockingService() {
         }
         cleanupFeature("mindful messages") { mindfulMessage.onDestroy() }
         cleanupFeature("sip and stretch") { sipStretch.onDestroy() }
+    }
+
+    companion object {
+        @Volatile
+        var isServiceConnected: Boolean = false
     }
 
     private inline fun cleanupFeature(name: String, cleanup: () -> Unit) {

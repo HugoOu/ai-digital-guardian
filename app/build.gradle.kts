@@ -44,8 +44,8 @@ android {
         applicationId = "com.guardian.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 62
-        versionName = "0.6.2"
+        versionCode = 70
+        versionName = "0.7.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resValue("string", "app_name", "AI Digital Guardian")
 

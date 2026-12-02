@@ -31,6 +31,9 @@ object ServiceProtectionManager {
     fun isAppBlockerEnabled(context: Context): Boolean =
         PermissionUtils.isAccessibilityServiceEnabled(context, AppBlockerService::class.java)
 
+    fun isAppBlockerRunning(context: Context): Boolean =
+        isAppBlockerEnabled(context) && AppBlockerService.isServiceConnected
+
     /** Shizuku is the only thing that lets us silently turn services back on, so it gates self healing. */
     fun canSelfHeal(): Boolean =
         PermissionUtils.isShizukuAvailable() && PermissionUtils.hasShizukuPermission()
@@ -75,7 +78,7 @@ object ServiceProtectionManager {
         try {
             if (!canSelfHeal()) return
             reinforceBackgroundExecution(context)
-            if (!isAppBlockerEnabled(context)) {
+            if (!isAppBlockerRunning(context)) {
                 reEnableAccessibilityServices(context)
             }
         } catch (e: Exception) {
@@ -100,14 +103,21 @@ object ServiceProtectionManager {
             splitter.setString(current)
             while (splitter.hasNext()) existing.add(splitter.next())
         }
+        val wasAlreadyListed = existing.containsAll(wanted)
         existing.addAll(wanted)
 
         val merged = existing.joinToString(":")
-        runShell(
+        val command = if (wasAlreadyListed) {
+            val withoutWanted = existing.filterNot { it in wanted }.joinToString(":")
+            "settings put secure enabled_accessibility_services '$withoutWanted'; " +
+                "settings put secure enabled_accessibility_services '$merged'; " +
+                "settings put secure accessibility_enabled 1"
+        } else {
             "settings put secure enabled_accessibility_services '$merged'; " +
                 "settings put secure accessibility_enabled 1"
-        )
-        Log.i(TAG, "Re enabled accessibility service via Shizuku")
+        }
+        runShell(command)
+        Log.i(TAG, "Re enabled accessibility service via Shizuku (wasAlreadyListed=$wasAlreadyListed)")
     }
 
     /** Keeps the app out of doze and lets it run freely in the background. Needs Shizuku. */

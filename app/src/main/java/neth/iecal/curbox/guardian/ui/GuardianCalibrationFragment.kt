@@ -18,12 +18,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import neth.iecal.curbox.guardian.calibration.CalibrationAnalyzer
-import neth.iecal.curbox.guardian.calibration.CalibrationConfig
 import neth.iecal.curbox.guardian.calibration.CalibrationConfigStore
 import neth.iecal.curbox.guardian.calibration.CalibrationSession
 import neth.iecal.curbox.guardian.calibration.CalibrationStore
 import neth.iecal.curbox.guardian.calibration.CalibrationTracker
 import neth.iecal.curbox.guardian.enforcement.GuardianEnforcementBridge
+import neth.iecal.curbox.guardian.policy.CalibrationPeriodRule
+import neth.iecal.curbox.guardian.policy.ConstitutionRepository
 import neth.iecal.curbox.guardian.ui.GuardianUiHelpers.bodyText
 import neth.iecal.curbox.guardian.ui.GuardianUiHelpers.createCard
 import neth.iecal.curbox.guardian.ui.GuardianUiHelpers.createScrollRoot
@@ -42,6 +43,7 @@ class GuardianCalibrationFragment : Fragment() {
         const val FRAGMENT_ID = "guardian_calibration"
     }
 
+    private lateinit var periodContainer: LinearLayout
     private lateinit var profileBodyText: TextView
     private lateinit var sessionsContainer: LinearLayout
 
@@ -72,6 +74,15 @@ class GuardianCalibrationFragment : Fragment() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
         col.addView(topRow)
+
+        val (periodCard, periodBox) = createCard(ctx)
+        periodBox.addView(titleText(ctx, "🔒 标定观察期（受数字宪法保护）", 16f))
+        periodContainer = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(ctx, 6), 0, 0)
+        }
+        periodBox.addView(periodContainer)
+        col.addView(periodCard)
 
         val (cfgCard, cfgBox) = createCard(ctx)
         cfgBox.addView(titleText(ctx, "标定采集与体验采样（ESM）设置", 16f))
@@ -132,23 +143,6 @@ class GuardianCalibrationFragment : Fragment() {
             thresholdGroup.addView(chip)
         }
         cfgBox.addView(thresholdGroup)
-
-        val observeSwitch = MaterialSwitch(ctx).apply {
-            text = "仅采集标定，暂不强制拦截（新用户前 3 天推荐）"
-            isChecked = currentCfg.observeOnlyMode
-            setPadding(0, dp(ctx, 6), 0, dp(ctx, 8))
-            setOnCheckedChangeListener { _, isChecked ->
-                currentCfg = currentCfg.copy(observeOnlyMode = isChecked)
-                CalibrationConfigStore.save(ctx, currentCfg)
-                GuardianEnforcementBridge.broadcastRefresh(ctx)
-                Toast.makeText(
-                    ctx,
-                    if (isChecked) "已切换为「仅标定观察模式」" else "已恢复实时拦截执行",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-        }
-        cfgBox.addView(observeSwitch)
 
         val btnRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -258,6 +252,7 @@ class GuardianCalibrationFragment : Fragment() {
 
     private fun refreshData() {
         val ctx = context ?: return
+        renderPeriodSection(ctx)
         viewLifecycleOwner.lifecycleScope.launch {
             val sessions = withContext(Dispatchers.IO) {
                 CalibrationStore(ctx).listRecentSessions(40)
@@ -266,6 +261,195 @@ class GuardianCalibrationFragment : Fragment() {
             renderProfile(sessions)
             renderSessionList(ctx, sessions)
         }
+    }
+
+    private fun renderPeriodSection(ctx: android.content.Context) {
+        val now = System.currentTimeMillis()
+        val repo = ConstitutionRepository(ctx)
+        val constitution = repo.loadActive(now)
+        val pending = repo.getPending()
+        val calPeriod = constitution.calibrationPeriod
+        val fmt = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
+
+        periodContainer.removeAllViews()
+
+        if (pending != null) {
+            periodContainer.addView(
+                bodyText(
+                    ctx,
+                    "⏳ 待生效变更（${pending.classification.name}）：将于 ${fmt.format(Date(pending.effectiveAtMs))} 自动生效",
+                    12.5f
+                ).apply { setPadding(0, 0, 0, dp(ctx, 6)) }
+            )
+            periodContainer.addView(
+                outlinedButton(ctx, "撤销待生效修改") {
+                    repo.cancelPending()
+                    GuardianEnforcementBridge.invalidateConstitutionCache(ctx)
+                    Toast.makeText(ctx, "已撤销待生效修改", Toast.LENGTH_SHORT).show()
+                    renderPeriodSection(ctx)
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(ctx, 10) }
+                }
+            )
+        }
+
+        fun applyProposal(updatedCal: CalibrationPeriodRule) {
+            val outcome = repo.proposeUpdate(constitution.copy(calibrationPeriod = updatedCal), System.currentTimeMillis())
+            GuardianEnforcementBridge.invalidateConstitutionCache(ctx)
+            Toast.makeText(ctx, outcome.message, Toast.LENGTH_LONG).show()
+            renderPeriodSection(ctx)
+        }
+
+        fun buildDaysChips(options: List<Pair<Int, String>>, defaultDays: Int, onPick: (Int) -> Unit): ChipGroup {
+            return ChipGroup(ctx).apply {
+                isSingleSelection = true
+                isSelectionRequired = true
+                for ((days, label) in options) {
+                    addView(Chip(ctx).apply {
+                        text = label
+                        isCheckable = true
+                        isChecked = days == defaultDays
+                        setOnClickListener { onPick(days) }
+                    })
+                }
+            }
+        }
+
+        if (!calPeriod.setupLocked) {
+            periodContainer.addView(
+                bodyText(
+                    ctx,
+                    "请设定初次使用的数据标定观察期与夜间策略。锁定后，延长观察期或关闭睡眠拦截将参照宪法规则进入 ${constitution.ruleChangeCooldownHours} 小时冷静期。",
+                    13f
+                ).apply { setPadding(0, 0, 0, dp(ctx, 8)) }
+            )
+            var selectedDays = 3
+            periodContainer.addView(
+                buildDaysChips(
+                    listOf(0 to "0天（立即全天拦截）", 3 to "3天", 5 to "5天", 7 to "7天", 14 to "14天"),
+                    selectedDays
+                ) { selectedDays = it }
+            )
+            val sleepSwitch = MaterialSwitch(ctx).apply {
+                text = "标定期内睡眠时段仍强制拦截（推荐）"
+                isChecked = true
+                setPadding(0, dp(ctx, 6), 0, dp(ctx, 8))
+            }
+            periodContainer.addView(sleepSwitch)
+            periodContainer.addView(
+                primaryButton(ctx, "确认并锁定初始标定计划") {
+                    val t = System.currentTimeMillis()
+                    val enabled = selectedDays > 0
+                    applyProposal(
+                        CalibrationPeriodRule(
+                            enabled = enabled,
+                            durationDays = selectedDays.coerceAtLeast(1),
+                            startedAtMs = if (enabled) t else 0L,
+                            endsAtMs = if (enabled) t + selectedDays * 86_400_000L else 0L,
+                            enforceSleepProtection = sleepSwitch.isChecked,
+                            setupLocked = true
+                        )
+                    )
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                }
+            )
+            return
+        }
+
+        val statusLine = when {
+            calPeriod.isActiveAt(now) ->
+                "当前处于标定观察期：剩余 ${calPeriod.remainingDaysRoundedUp(now)} 天（至 ${fmt.format(Date(calPeriod.endsAtMs))}），" +
+                    "睡眠时段${if (calPeriod.enforceSleepProtection) "照常强制拦截" else "暂不拦截"}。"
+            calPeriod.enabled && calPeriod.endsAtMs > 0L ->
+                "标定观察期已于 ${fmt.format(Date(calPeriod.endsAtMs))} 结束，当前已恢复全天候严格拦截。"
+            else ->
+                "已锁定为全天候严格拦截（无标定免拦截期）。"
+        }
+        periodContainer.addView(bodyText(ctx, statusLine, 13f).apply {
+            setPadding(0, 0, 0, dp(ctx, 8))
+        })
+
+        if (calPeriod.isActiveAt(now)) {
+            periodContainer.addView(
+                tonalButton(ctx, "提前结束标定并恢复全天候拦截") {
+                    val t = System.currentTimeMillis()
+                    applyProposal(
+                        calPeriod.copy(
+                            enabled = false,
+                            endsAtMs = t,
+                            enforceSleepProtection = true,
+                            setupLocked = true
+                        )
+                    )
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(ctx, 6) }
+                }
+            )
+            if (!calPeriod.enforceSleepProtection) {
+                periodContainer.addView(
+                    outlinedButton(ctx, "立即开启标定期睡眠拦截") {
+                        applyProposal(calPeriod.copy(enforceSleepProtection = true))
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = dp(ctx, 8) }
+                    }
+                )
+            }
+        }
+
+        periodContainer.addView(
+            bodyText(
+                ctx,
+                "调整标定观察期（收紧立即生效；延长天数或放宽夜间拦截将进入 ${constitution.ruleChangeCooldownHours} 小时冷静期）：",
+                12.5f
+            ).apply { setPadding(0, dp(ctx, 4), 0, dp(ctx, 4)) }
+        )
+        var editDays = if (calPeriod.durationDays in setOf(3, 5, 7, 14)) calPeriod.durationDays else 3
+        periodContainer.addView(
+            buildDaysChips(
+                listOf(3 to "3天", 5 to "5天", 7 to "7天", 14 to "14天"),
+                editDays
+            ) { editDays = it }
+        )
+        val editSleepSwitch = MaterialSwitch(ctx).apply {
+            text = "标定期内睡眠时段仍强制拦截（推荐）"
+            isChecked = calPeriod.enforceSleepProtection
+            setPadding(0, dp(ctx, 6), 0, dp(ctx, 8))
+        }
+        periodContainer.addView(editSleepSwitch)
+        periodContainer.addView(
+            outlinedButton(ctx, "申请修改标定观察期（放宽需等 24h 冷静期）") {
+                val t = System.currentTimeMillis()
+                val baseStart = if (calPeriod.isActiveAt(t)) calPeriod.startedAtMs else t
+                applyProposal(
+                    CalibrationPeriodRule(
+                        enabled = true,
+                        durationDays = editDays,
+                        startedAtMs = baseStart,
+                        endsAtMs = baseStart + editDays * 86_400_000L,
+                        enforceSleepProtection = editSleepSwitch.isChecked,
+                        setupLocked = true
+                    )
+                )
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            }
+        )
     }
 
     private fun renderProfile(sessions: List<CalibrationSession>) {

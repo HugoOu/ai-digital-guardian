@@ -36,7 +36,9 @@ object GuardianHealthChecker {
     const val ID_NOTIFICATION = "notification"
 
     fun inspect(context: Context): HealthSnapshot {
-        val accOk = PermissionUtils.isAccessibilityServiceEnabled(context, AppBlockerService::class.java)
+        val accSettingOn = PermissionUtils.isAccessibilityServiceEnabled(context, AppBlockerService::class.java)
+        val accRunning = AppBlockerService.isServiceConnected
+        val accOk = accSettingOn && accRunning
         val overlayOk = PermissionUtils.hasOverlayPermission(context)
         val usageOk = hasUsageStatsPermission(context)
         val batteryOk = ServiceProtectionManager.isIgnoringBatteryOptimizations(context)
@@ -46,10 +48,14 @@ object GuardianHealthChecker {
             HealthCheckItem(
                 id = ID_ACCESSIBILITY,
                 title = "无障碍守卫服务",
-                detail = if (accOk) "AppBlockerService 正在运行" else "未开启无障碍服务，无法拦截受控应用",
+                detail = when {
+                    accOk -> "AppBlockerService 正在运行"
+                    accSettingOn -> "无障碍开关虽开，但已被系统后台杀掉（异常断开），请关闭后重新开启"
+                    else -> "未开启无障碍服务，无法拦截受控应用或触发标定提醒"
+                },
                 ok = accOk,
                 requiredForProtection = true,
-                actionLabel = "去开启"
+                actionLabel = if (accSettingOn) "去重启无障碍" else "去开启"
             ),
             HealthCheckItem(
                 id = ID_OVERLAY,

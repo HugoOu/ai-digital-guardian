@@ -54,6 +54,29 @@ class DefaultPolicyComparator : PolicyComparator {
             hasWeaker = true
         }
 
+        // 3b. Compare calibration observe period commitment.
+        val oldCal = old.calibrationPeriod
+        val newCal = new.calibrationPeriod
+        if (!oldCal.setupLocked && newCal.setupLocked) {
+            if (oldCal != newCal && !newCal.enabled) {
+                hasStricter = true
+            }
+        } else {
+            if (oldCal.setupLocked && !newCal.setupLocked) {
+                hasWeaker = true
+            }
+            if (!oldCal.enabled && newCal.enabled) {
+                hasWeaker = true
+            } else if (oldCal.enabled && !newCal.enabled) {
+                hasStricter = true
+            } else if (oldCal.enabled && newCal.enabled) {
+                if (newCal.endsAtMs > oldCal.endsAtMs) hasWeaker = true
+                if (newCal.endsAtMs < oldCal.endsAtMs) hasStricter = true
+                if (oldCal.enforceSleepProtection && !newCal.enforceSleepProtection) hasWeaker = true
+                if (!oldCal.enforceSleepProtection && newCal.enforceSleepProtection) hasStricter = true
+            }
+        }
+
         // 4. Compare app rule additions, deletions, and per-app constraints.
         val allPackages = old.appRules.keys + new.appRules.keys
         for (pkg in allPackages) {

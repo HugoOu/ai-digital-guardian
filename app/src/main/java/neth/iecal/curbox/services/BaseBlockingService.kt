@@ -43,9 +43,9 @@ open class BaseBlockingService : AccessibilityService() {
 
     private suspend fun setupProtectionOnConnect() {
         try {
+            ServiceWatchdogJob.schedule(this)
             val config = dataStoreManager.settings.first().serviceProtectionConfig
             if (config.isEnabled) {
-                ServiceWatchdogJob.schedule(this)
                 ServiceProtectionManager.reinforceBackgroundExecution(this)
             }
         } catch (_: Exception) {

@@ -1,6 +1,8 @@
 package neth.iecal.curbox.guardian
 
+import neth.iecal.curbox.guardian.enforcement.GuardianEnforcementBridge
 import neth.iecal.curbox.guardian.policy.AppPolicyRule
+import neth.iecal.curbox.guardian.policy.CalibrationPeriodRule
 import neth.iecal.curbox.guardian.policy.ConstitutionRepository
 import neth.iecal.curbox.guardian.policy.DefaultPolicyComparator
 import neth.iecal.curbox.guardian.policy.DigitalConstitution
@@ -178,5 +180,123 @@ class PolicyComparatorTest {
         assertTrue(locked.failClosedLocked)
         assertTrue(locked.constitution.failClosedOnLlmError)
         assertEquals(0, locked.constitution.appRules.getValue(DigitalConstitution.PKG_BILIBILI).dailyEntertainmentQuota)
+    }
+
+    @Test
+    fun calibrationInitialSetupLocksWithoutCooldownThenProtectsAgainstRelaxation() {
+        val repo = ConstitutionRepository(tempFolder.newFolder("repo_cal_lock"))
+        val t0 = 1_700_000_000_000L
+        val base = repo.loadActive(t0)
+        assertFalse(base.calibrationPeriod.setupLocked)
+
+        val dayMs = 86_400_000L
+        val initialPlan = base.copy(
+            calibrationPeriod = CalibrationPeriodRule(
+                enabled = true,
+                durationDays = 3,
+                startedAtMs = t0,
+                endsAtMs = t0 + 3 * dayMs,
+                enforceSleepProtection = true,
+                setupLocked = true
+            )
+        )
+        val firstOutcome = repo.proposeUpdate(initialPlan, nowMs = t0)
+        assertTrue(firstOutcome.accepted)
+        assertTrue(firstOutcome.appliedImmediately)
+
+        // Extending endsAtMs after initial lock is WEAKER -> 24h cooldown.
+        val activeAfterLock = repo.loadActive(t0 + 1000L)
+        val extendOutcome = repo.proposeUpdate(
+            activeAfterLock.copy(
+                calibrationPeriod = activeAfterLock.calibrationPeriod.copy(
+                    durationDays = 7,
+                    endsAtMs = t0 + 7 * dayMs
+                )
+            ),
+            nowMs = t0 + 2000L
+        )
+        assertTrue(extendOutcome.accepted)
+        assertFalse(extendOutcome.appliedImmediately)
+        assertEquals(PolicyChangeClassification.WEAKER, extendOutcome.classification)
+        repo.cancelPending()
+
+        // Disabling sleep protection during calibration is WEAKER -> 24h cooldown.
+        val dropSleepOutcome = repo.proposeUpdate(
+            activeAfterLock.copy(
+                calibrationPeriod = activeAfterLock.calibrationPeriod.copy(enforceSleepProtection = false)
+            ),
+            nowMs = t0 + 3000L
+        )
+        assertEquals(PolicyChangeClassification.WEAKER, dropSleepOutcome.classification)
+        assertFalse(dropSleepOutcome.appliedImmediately)
+        repo.cancelPending()
+
+        // Unlocking setupLocked is WEAKER -> 24h cooldown.
+        val unlockOutcome = repo.proposeUpdate(
+            activeAfterLock.copy(
+                calibrationPeriod = activeAfterLock.calibrationPeriod.copy(setupLocked = false)
+            ),
+            nowMs = t0 + 4000L
+        )
+        assertEquals(PolicyChangeClassification.WEAKER, unlockOutcome.classification)
+        assertFalse(unlockOutcome.appliedImmediately)
+        repo.cancelPending()
+
+        // Ending calibration early is STRICTER -> applies immediately.
+        val endEarlyOutcome = repo.proposeUpdate(
+            activeAfterLock.copy(
+                calibrationPeriod = activeAfterLock.calibrationPeriod.copy(
+                    enabled = false,
+                    endsAtMs = t0 + 5000L,
+                    enforceSleepProtection = true
+                )
+            ),
+            nowMs = t0 + 5000L
+        )
+        assertTrue(endEarlyOutcome.appliedImmediately)
+        assertEquals(PolicyChangeClassification.STRICTER, endEarlyOutcome.classification)
+
+        // Re-enabling calibration after ending is WEAKER -> 24h cooldown.
+        val afterEnded = repo.loadActive(t0 + 6000L)
+        val reenableOutcome = repo.proposeUpdate(
+            afterEnded.copy(
+                calibrationPeriod = CalibrationPeriodRule(
+                    enabled = true,
+                    durationDays = 3,
+                    startedAtMs = t0 + 7000L,
+                    endsAtMs = t0 + 7000L + 3 * dayMs,
+                    enforceSleepProtection = true,
+                    setupLocked = true
+                )
+            ),
+            nowMs = t0 + 7000L
+        )
+        assertEquals(PolicyChangeClassification.WEAKER, reenableOutcome.classification)
+        assertFalse(reenableOutcome.appliedImmediately)
+    }
+
+    @Test
+    fun calibrationPeriodEnforcesSleepProtectionUnlessDisabled() {
+        val t0 = 1_700_000_000_000L
+        val ends = t0 + 3 * 86_400_000L
+        val strictSleepCal = DigitalConstitution(
+            calibrationPeriod = CalibrationPeriodRule(
+                enabled = true,
+                durationDays = 3,
+                startedAtMs = t0,
+                endsAtMs = ends,
+                enforceSleepProtection = true,
+                setupLocked = true
+            )
+        )
+        assertTrue(GuardianEnforcementBridge.evaluateCalibrationBypass(strictSleepCal, insideSleep = false, nowMs = t0 + 1000L))
+        assertFalse(GuardianEnforcementBridge.evaluateCalibrationBypass(strictSleepCal, insideSleep = true, nowMs = t0 + 1000L))
+        assertFalse(GuardianEnforcementBridge.evaluateCalibrationBypass(strictSleepCal, insideSleep = false, nowMs = ends))
+
+        val allowSleepCal = strictSleepCal.copy(
+            calibrationPeriod = strictSleepCal.calibrationPeriod.copy(enforceSleepProtection = false)
+        )
+        assertTrue(GuardianEnforcementBridge.evaluateCalibrationBypass(allowSleepCal, insideSleep = true, nowMs = t0 + 1000L))
+        assertFalse(GuardianEnforcementBridge.evaluateCalibrationBypass(allowSleepCal, insideSleep = true, nowMs = ends))
     }
 }

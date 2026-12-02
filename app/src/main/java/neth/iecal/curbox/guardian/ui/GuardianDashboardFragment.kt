@@ -28,6 +28,8 @@ import neth.iecal.curbox.guardian.ui.GuardianUiHelpers.outlinedButton
 import neth.iecal.curbox.guardian.ui.GuardianUiHelpers.primaryButton
 import neth.iecal.curbox.guardian.ui.GuardianUiHelpers.titleText
 import neth.iecal.curbox.guardian.ui.GuardianUiHelpers.tonalButton
+import neth.iecal.curbox.hardcoded.OemAutostartIntents
+import neth.iecal.curbox.services.ServiceWatchdogJob
 import neth.iecal.curbox.ui.activity.FragmentActivity
 
 class GuardianDashboardFragment : Fragment() {
@@ -123,7 +125,7 @@ class GuardianDashboardFragment : Fragment() {
                 ).apply { topMargin = dp(ctx, 6) }
             }
         )
-        healthBox.addView(bodyText(ctx, "小米 HyperOS 需在「应用详情 → 电量消耗」设为「无限制」，避免系统在打开目标 App 时冻结守卫进程。", 12.5f).apply {
+        healthBox.addView(bodyText(ctx, "小米 HyperOS 需在「应用详情 → 电量消耗」设为「无限制」、开启自启动，并在多任务卡片上锁，避免系统清理无障碍服务。", 12.5f).apply {
             setPadding(0, dp(ctx, 10), 0, dp(ctx, 6))
         })
         healthBox.addView(
@@ -139,6 +141,23 @@ class GuardianDashboardFragment : Fragment() {
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(ctx, 6) }
+            }
+        )
+        healthBox.addView(
+            tonalButton(ctx, "开启小米自启动（防后台断开无障碍）") {
+                val intent = OemAutostartIntents.resolveAutostartIntent(ctx)
+                    ?: Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:${ctx.packageName}")
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                runCatching { startActivity(intent) }.onFailure {
+                    Toast.makeText(ctx, "无法打开自启动设置，请手动前往权限管理开启", Toast.LENGTH_SHORT).show()
+                }
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
                 )
             }
         )
@@ -149,6 +168,7 @@ class GuardianDashboardFragment : Fragment() {
 
     override fun onResume() {
         super.onResume()
+        context?.let { ServiceWatchdogJob.schedule(it) }
         refreshAll()
         tickerHandler.removeCallbacks(tickerRunnable)
         tickerHandler.postDelayed(tickerRunnable, 5000L)
@@ -177,8 +197,16 @@ class GuardianDashboardFragment : Fragment() {
             "今日放行：$todayGranted 次 · 今日拒绝：$todayDenied 次 · 纳管应用：${constitution.appRules.size} 款"
 
         val calCfg = CalibrationConfigStore.load(ctx)
+        val calPeriod = constitution.calibrationPeriod
         val (calTotal, calLabeled) = CalibrationStore(ctx).countStats()
-        val modeDesc = if (calCfg.observeOnlyMode) "观察标定模式（暂不强制拦截）" else if (calCfg.enabled) "守卫 + 自动采集轨迹中" else "已暂停采集"
+        val modeDesc = when {
+            !calPeriod.setupLocked -> "待设定初始标定计划（当前全天候严格拦截）"
+            calPeriod.isActiveAt(now) ->
+                "标定观察期（剩 ${calPeriod.remainingDaysRoundedUp(now)} 天 · " +
+                    "${if (calPeriod.enforceSleepProtection) "睡眠照常拦截" else "睡眠暂不拦截"}）"
+            calCfg.enabled -> "守卫 + 自动采集轨迹中"
+            else -> "已暂停采集"
+        }
         calibrationSummaryText.text = "当前模式：$modeDesc\n" +
             "已采集页面轨迹：$calTotal 条 · 已完成 1 秒打标：$calLabeled 条\n" +
             "用真实页面轨迹 + L0/L1/L2 轻标注标定你的合理休闲边界，无需 24 小时录屏。"
